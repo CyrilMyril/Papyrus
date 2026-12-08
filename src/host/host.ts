@@ -165,7 +165,6 @@ window.__papyrusPush = (payload) => {
     if (videoEl) applyVideoSettings(payload.wallpaperSettings);
     if (imgEl) applyFraming(imgEl, payload.wallpaperSettings);
     if (freezeCanvas) applyFraming(freezeCanvas, payload.wallpaperSettings);
-    if (iframeEl) applyFraming(iframeEl, payload.wallpaperSettings);
   }
 
   forwardStateToIframe();
@@ -236,7 +235,6 @@ async function mountWallpaper(targetId: string) {
     frame.className = 'host-frame';
     frame.allow = 'autoplay';
     frame.src = bundleEntryUrl(activePort, activeToken, item.id);
-    applyFraming(frame, item.settings);
     frame.addEventListener('load', () => {
       if (seq !== loadSeq) return;
       iframeLoaded = true;

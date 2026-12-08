@@ -204,6 +204,7 @@ fn setup_tray(app: &AppHandle, state: &Arc<AppState>) -> Result<(), String> {
 }
 
 pub fn run() {
+    win32_embed::ensure_dpi_awareness();
     let data_dir = storage::resolve_data_dir();
     let _ = storage::ensure_dirs(&data_dir);
     logger::init(&data_dir);

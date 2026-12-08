@@ -29,25 +29,103 @@ mod win {
         DWMWCP_DONOTROUND,
     };
     use windows::Win32::Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, InvalidateRect, RedrawWindow, ScreenToClient, HDC,
-        HMONITOR, MONITORINFOEXW, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
+        ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, InvalidateRect, RedrawWindow,
+        ScreenToClient, HDC, HMONITOR, MONITORINFOEXW, RDW_ALLCHILDREN, RDW_ERASE,
+        RDW_INVALIDATE,
     };
-    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
+        MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, FindWindowExW, FindWindowW, GetClientRect, GetParent, GetWindowLongPtrW,
         GetWindowRect, PostMessageW, SendMessageTimeoutW, SetLayeredWindowAttributes, SetParent,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE,
         HWND_TOP, LWA_ALPHA, SMTO_NORMAL, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE,
         SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_SIZE, WS_BORDER, WS_CAPTION, WS_CHILD,
-        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
-        WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-        WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-        WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+        SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_MOVE, WM_SIZE, WS_BORDER, WS_CAPTION,
+        WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DLGFRAME, WS_EX_APPWINDOW,
+        WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_NOREDIRECTIONBITMAP, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
     };
 
     const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
     const DWM_COLOR_NONE: u32 = 0xFFFFFFFE;
+
+    pub fn ensure_dpi_awareness() {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+    }
+
+    pub fn get_window_client_screen_rect(raw_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        let hwnd = HWND(raw_hwnd as *mut c_void);
+        unsafe {
+            let mut client_rc = RECT::default();
+            if GetClientRect(hwnd, &mut client_rc).is_err() {
+                return None;
+            }
+            let mut tl = POINT {
+                x: client_rc.left,
+                y: client_rc.top,
+            };
+            let mut br = POINT {
+                x: client_rc.right,
+                y: client_rc.bottom,
+            };
+            if !ClientToScreen(hwnd, &mut tl).as_bool() || !ClientToScreen(hwnd, &mut br).as_bool()
+            {
+                return None;
+            }
+            let w = br.x - tl.x;
+            let h = br.y - tl.y;
+            if w > 0 && h > 0 {
+                Some((tl.x, tl.y, w, h))
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn get_window_parent(raw_hwnd: isize) -> Option<isize> {
+        let hwnd = HWND(raw_hwnd as *mut c_void);
+        unsafe { GetParent(hwnd).ok().map(|h| h.0 as isize) }
+    }
+
+    pub fn get_window_scale_factor(raw_hwnd: isize) -> Option<f64> {
+        let hwnd = HWND(raw_hwnd as *mut c_void);
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        if dpi > 0 {
+            Some(dpi as f64 / 96.0)
+        } else {
+            None
+        }
+    }
+
+    unsafe fn sync_webview_layout(hwnd: HWND) {
+        let mut client_rc = RECT::default();
+        if GetClientRect(hwnd, &mut client_rc).is_ok() {
+            let cw = (client_rc.right - client_rc.left).max(1) as u32;
+            let ch = (client_rc.bottom - client_rc.top).max(1) as u32;
+            let lparam = (((ch & 0xFFFF) << 16) | (cw & 0xFFFF)) as isize;
+            let _ = PostMessageW(hwnd, WM_SIZE, WPARAM(0), LPARAM(lparam));
+        }
+
+        let mut origin = POINT { x: 0, y: 0 };
+        if ClientToScreen(hwnd, &mut origin).as_bool() {
+            let lparam =
+                ((((origin.y as u32) & 0xFFFF) << 16) | ((origin.x as u32) & 0xFFFF)) as isize;
+            let _ = PostMessageW(hwnd, WM_MOVE, WPARAM(0), LPARAM(lparam));
+        }
+
+        let _ = RedrawWindow(
+            hwnd,
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+        );
+    }
 
     fn w_str(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -326,21 +404,7 @@ mod win {
 
             position_inside_parent(hwnd, parent, insert_after, rect)?;
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-
-            let mut client_rc = RECT::default();
-            if GetClientRect(hwnd, &mut client_rc).is_ok() {
-                let cw = (client_rc.right - client_rc.left).max(1) as u32;
-                let ch = (client_rc.bottom - client_rc.top).max(1) as u32;
-                let lparam = (((ch & 0xFFFF) << 16) | (cw & 0xFFFF)) as isize;
-                let _ = PostMessageW(hwnd, WM_SIZE, WPARAM(0), LPARAM(lparam));
-            }
-
-            let _ = RedrawWindow(
-                hwnd,
-                None,
-                None,
-                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
-            );
+            sync_webview_layout(hwnd);
             Ok(())
         }
     }
@@ -362,7 +426,15 @@ mod win {
         let hwnd = HWND(raw_hwnd as *mut c_void);
         let parent = HWND(host.parent_hwnd as *mut c_void);
         let insert_after = HWND(host.insert_after_hwnd as *mut c_void);
-        unsafe { position_inside_parent(hwnd, parent, insert_after, rect) }
+        unsafe {
+            let actual_parent = GetParent(hwnd).unwrap_or_default();
+            if actual_parent != parent {
+                return attach_window(raw_hwnd, rect, host);
+            }
+            position_inside_parent(hwnd, parent, insert_after, rect)?;
+            sync_webview_layout(hwnd);
+            Ok(())
+        }
     }
 
     unsafe fn position_inside_parent(
@@ -454,6 +526,49 @@ mod win {
             }
             let _ = PWSTR::null();
         }
+    }
+}
+
+pub fn ensure_dpi_awareness() {
+    #[cfg(windows)]
+    {
+        win::ensure_dpi_awareness();
+    }
+}
+
+pub fn get_window_client_screen_rect(raw_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    #[cfg(windows)]
+    {
+        win::get_window_client_screen_rect(raw_hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = raw_hwnd;
+        None
+    }
+}
+
+pub fn get_window_parent(raw_hwnd: isize) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        win::get_window_parent(raw_hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = raw_hwnd;
+        None
+    }
+}
+
+pub fn get_window_scale_factor(raw_hwnd: isize) -> Option<f64> {
+    #[cfg(windows)]
+    {
+        win::get_window_scale_factor(raw_hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = raw_hwnd;
+        None
     }
 }
 

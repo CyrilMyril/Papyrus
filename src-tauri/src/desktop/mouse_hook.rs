@@ -93,11 +93,62 @@ pub fn park_cursor_worker(state: &AppState, wait_dur: Duration) {
     }
 }
 
+/// Mapped cursor coordinates relative to a target wallpaper window's live client rect.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MappedCursor {
+    pub local_phys_x: i32,
+    pub local_phys_y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub css_x: i32,
+    pub css_y: i32,
+    pub norm_x: f64,
+    pub norm_y: f64,
+    pub buttons: u32,
+    pub inside: bool,
+}
+
+/// Maps physical screen cursor coordinates onto a window's client rect and scale factor.
+/// Clamps out-of-bounds coordinates and masks button presses to 0 when the cursor is outside the rect.
+pub fn map_cursor_to_rect(
+    px: i32,
+    py: i32,
+    buttons: u32,
+    rect: (i32, i32, i32, i32),
+    scale: f64,
+) -> MappedCursor {
+    let (rx, ry, rw, rh) = rect;
+    let rw = rw.max(1);
+    let rh = rh.max(1);
+    let inside = px >= rx && px < rx + rw && py >= ry && py < ry + rh;
+    let local_phys_x = (px - rx).clamp(0, rw);
+    let local_phys_y = (py - ry).clamp(0, rh);
+    let effective_buttons = if inside { buttons } else { 0 };
+    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+    let css_x = (local_phys_x as f64 / safe_scale).round() as i32;
+    let css_y = (local_phys_y as f64 / safe_scale).round() as i32;
+    let norm_x = (local_phys_x as f64 / rw as f64).clamp(0.0, 1.0);
+    let norm_y = (local_phys_y as f64 / rh as f64).clamp(0.0, 1.0);
+
+    MappedCursor {
+        local_phys_x,
+        local_phys_y,
+        width: rw,
+        height: rh,
+        css_x,
+        css_y,
+        norm_x,
+        norm_y,
+        buttons: effective_buttons,
+        inside,
+    }
+}
+
 pub fn spawn_cursor_worker(app: AppHandle, state: Arc<AppState>) {
     std::thread::Builder::new()
         .name("papyrus-cursor".into())
         .spawn(move || {
-            let mut last_sent: HashMap<String, (i32, i32, u32)> = HashMap::new();
+            let mut last_sent: HashMap<String, (i32, i32, i32, i32, u32)> = HashMap::new();
 
             loop {
                 if state.quitting.load(std::sync::atomic::Ordering::Relaxed) {
@@ -151,30 +202,48 @@ pub fn spawn_cursor_worker(app: AppHandle, state: Arc<AppState>) {
 
                 if !only_desktop || is_desktop_focused_for_cursor() {
                     if let Some((px, py, buttons)) = poll_cursor_state() {
-                        for (label, rect, scale, _) in &active_targets {
-                            let (rx, ry, rw, rh) = *rect;
-                            let local_phys_x = (px - rx).clamp(0, rw.max(1));
-                            let local_phys_y = (py - ry).clamp(0, rh.max(1));
+                        for (label, fallback_rect, fallback_scale, _) in &active_targets {
+                            let Some(win) = app.get_webview_window(label) else {
+                                continue;
+                            };
 
-                            if let Some(prev) = last_sent.get(label) {
-                                if *prev == (local_phys_x, local_phys_y, buttons) {
-                                    continue;
-                                }
+                            #[cfg(windows)]
+                            let (live_rect, live_scale) = {
+                                let hwnd_opt = win.hwnd().ok().map(|h| h.0 as isize);
+                                let rect = hwnd_opt
+                                    .and_then(crate::desktop::win32_embed::get_window_client_screen_rect)
+                                    .unwrap_or(*fallback_rect);
+                                let scale = hwnd_opt
+                                    .and_then(crate::desktop::win32_embed::get_window_scale_factor)
+                                    .unwrap_or(*fallback_scale);
+                                (rect, scale)
+                            };
+                            #[cfg(not(windows))]
+                            let (live_rect, live_scale) = (*fallback_rect, *fallback_scale);
+
+                            let mapped =
+                                map_cursor_to_rect(px, py, buttons, live_rect, live_scale);
+                            let key = (
+                                mapped.local_phys_x,
+                                mapped.local_phys_y,
+                                mapped.width,
+                                mapped.height,
+                                mapped.buttons,
+                            );
+                            if last_sent.get(label) == Some(&key) {
+                                continue;
                             }
-                            last_sent.insert(label.clone(), (local_phys_x, local_phys_y, buttons));
+                            last_sent.insert(label.clone(), key);
 
-                            let scale = if *scale > 0.0 { *scale } else { 1.0 };
-                            let css_x = (local_phys_x as f64 / scale).round() as i32;
-                            let css_y = (local_phys_y as f64 / scale).round() as i32;
-                            let norm_x = (local_phys_x as f64 / rw.max(1) as f64).clamp(0.0, 1.0);
-                            let norm_y = (local_phys_y as f64 / rh.max(1) as f64).clamp(0.0, 1.0);
-
-                            if let Some(win) = app.get_webview_window(label) {
-                                let js = format!(
-                                    "window.__papyrusCursor&&window.__papyrusCursor({{x:{css_x},y:{css_y},normX:{norm_x:.4},normY:{norm_y:.4},buttons:{buttons}}});"
-                                );
-                                let _ = win.eval(&js);
-                            }
+                            let js = format!(
+                                "window.__papyrusCursor&&window.__papyrusCursor({{x:{},y:{},normX:{:.6},normY:{:.6},buttons:{}}});",
+                                mapped.css_x,
+                                mapped.css_y,
+                                mapped.norm_x,
+                                mapped.norm_y,
+                                mapped.buttons
+                            );
+                            let _ = win.eval(&js);
                         }
                     }
                 }
@@ -213,5 +282,49 @@ mod tests {
             elapsed >= Duration::from_millis(60),
             "Expected cursor worker to sleep instead of busy-spinning, elapsed={elapsed:?}"
         );
+    }
+
+    #[test]
+    fn maps_cursor_across_primary_portrait_and_span_rects() {
+        let primary = map_cursor_to_rect(1280, 720, 1, (0, 0, 2560, 1440), 1.25);
+        assert!(primary.inside);
+        assert_eq!(primary.css_x, 1024);
+        assert_eq!(primary.css_y, 576);
+        assert!((primary.norm_x - 0.5).abs() < 1e-6);
+        assert!((primary.norm_y - 0.5).abs() < 1e-6);
+        assert_eq!(primary.buttons, 1);
+
+        let portrait = map_cursor_to_rect(3100, -100, 1, (2560, -233, 1080, 1920), 1.0);
+        assert!(portrait.inside);
+        assert_eq!(portrait.local_phys_x, 540);
+        assert_eq!(portrait.local_phys_y, 133);
+        assert_eq!(portrait.css_x, 540);
+        assert_eq!(portrait.css_y, 133);
+        assert!((portrait.norm_x - 0.5).abs() < 1e-6);
+        assert!((portrait.norm_y - (133.0 / 1920.0)).abs() < 1e-6);
+
+        let span = map_cursor_to_rect(1280, 720, 1, (0, -233, 3640, 1920), 1.0);
+        assert!(span.inside);
+        assert_eq!(span.local_phys_y, 953);
+        assert!((span.norm_y - (953.0 / 1920.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn maps_cursor_against_shifted_live_rect_without_vertical_offset() {
+        // Simulates a window whose live client origin shifted up to y = -233
+        let shifted = map_cursor_to_rect(1000, 500, 1, (0, -233, 2560, 1440), 1.0);
+        assert!(shifted.inside);
+        assert_eq!(shifted.local_phys_x, 1000);
+        assert_eq!(shifted.local_phys_y, 733);
+        assert_eq!(shifted.css_y, 733);
+    }
+
+    #[test]
+    fn masks_buttons_when_cursor_is_outside_window_rect() {
+        let outside = map_cursor_to_rect(3000, 500, 1, (0, 0, 2560, 1440), 1.0);
+        assert!(!outside.inside);
+        assert_eq!(outside.buttons, 0);
+        assert_eq!(outside.local_phys_x, 2560);
+        assert!((outside.norm_x - 1.0).abs() < 1e-6);
     }
 }

@@ -25,6 +25,11 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
   var listeners = { cursor: [], weather: [], location: [], time: [], performance: [], display: [] };
   var prevButtons = 0;
   var lastElement = null;
+  var framing = { zoom: 1, offsetX: 0, offsetY: 0 };
+
+  function clamp01(v) {
+    return v < 0 ? 0 : (v > 1 ? 1 : v);
+  }
 
   function makeTimeSnapshot(d) {
     var h = d.getHours();
@@ -206,11 +211,22 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
     var buttons = c.buttons || 0;
     var down = (buttons & 1) !== 0;
     var justPressed = down && ((prevButtons & 1) === 0);
+
+    var rawNormX = typeof c.normX === 'number' ? c.normX : 0.5;
+    var rawNormY = typeof c.normY === 'number' ? c.normY : 0.5;
+    var normX = clamp01((rawNormX - 0.5 - framing.offsetX / 100) / framing.zoom + 0.5);
+    var normY = clamp01((rawNormY - 0.5 - framing.offsetY / 100) / framing.zoom + 0.5);
+
+    var vw = window.innerWidth || 0;
+    var vh = window.innerHeight || 0;
+    var x = (typeof c.normX === 'number' && vw > 0) ? Math.round(normX * vw) : (c.x || 0);
+    var y = (typeof c.normY === 'number' && vh > 0) ? Math.round(normY * vh) : (c.y || 0);
+
     state.cursor = {
-      x: c.x || 0,
-      y: c.y || 0,
-      normX: typeof c.normX === 'number' ? c.normX : 0.5,
-      normY: typeof c.normY === 'number' ? c.normY : 0.5,
+      x: x,
+      y: y,
+      normX: normX,
+      normY: normY,
       buttons: buttons,
       down: down,
       justPressed: justPressed
@@ -255,10 +271,11 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
       try {
         var ws = payload.wallpaperSettings;
         var root = document.documentElement;
-        if (ws && (ws.zoom !== 1 || ws.offsetX !== 0 || ws.offsetY !== 0)) {
-          var z = typeof ws.zoom === 'number' ? ws.zoom : 1;
-          var ox = typeof ws.offsetX === 'number' ? ws.offsetX : 0;
-          var oy = typeof ws.offsetY === 'number' ? ws.offsetY : 0;
+        var z = ws && typeof ws.zoom === 'number' && ws.zoom >= 1 ? ws.zoom : 1;
+        var ox = ws && typeof ws.offsetX === 'number' ? ws.offsetX : 0;
+        var oy = ws && typeof ws.offsetY === 'number' ? ws.offsetY : 0;
+        framing = { zoom: z, offsetX: ox, offsetY: oy };
+        if (z !== 1 || ox !== 0 || oy !== 0) {
           root.style.transformOrigin = 'center center';
           root.style.transform = 'translate(' + ox + '%, ' + oy + '%) scale(' + z + ')';
         } else {

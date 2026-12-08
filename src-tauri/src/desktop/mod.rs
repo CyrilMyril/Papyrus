@@ -316,7 +316,7 @@ impl WallpaperManager {
         let mut stale_labels = Vec::new();
         let mut to_create = Vec::new();
         let mut to_reuse: Vec<(String, String, String)> = Vec::new(); // (slot, label, wallpaper_id)
-        let mut to_reposition: Vec<(String, (i32, i32, i32, i32))> = Vec::new();
+        let mut to_reposition: Vec<(String, String, (i32, i32, i32, i32))> = Vec::new(); // (slot, label, rect)
 
         {
             let mut active = state.active_windows.lock().map_err(|e| e.to_string())?;
@@ -343,7 +343,7 @@ impl WallpaperManager {
                                 item.settings.fps_override.unwrap_or(settings.global_fps_cap);
                             entry.effective_quality =
                                 item.settings.quality_override.unwrap_or(settings.quality_scale);
-                            to_reposition.push((entry.window_label.clone(), rect));
+                            to_reposition.push((slot, entry.window_label.clone(), rect));
                         }
                     }
                     SlotPlan::ReuseInPlace => {
@@ -356,6 +356,7 @@ impl WallpaperManager {
                                 item.settings.fps_override.unwrap_or(settings.global_fps_cap);
                             entry.effective_quality =
                                 item.settings.quality_override.unwrap_or(settings.quality_scale);
+                            to_reposition.push((slot.clone(), entry.window_label.clone(), rect));
                             to_reuse.push((slot, entry.window_label.clone(), item.id.clone()));
                         }
                     }
@@ -376,12 +377,13 @@ impl WallpaperManager {
 
         // Phase 3: Reposition existing windows
         if let Some(h) = host {
-            for (label, rect) in to_reposition {
+            for (slot, label, rect) in to_reposition {
                 if let Some(win) = app.get_webview_window(&label) {
                     #[cfg(windows)]
                     if let Ok(hwnd) = win.hwnd() {
                         let _ = win32_embed::reposition_window_in_desktop(hwnd.0 as isize, rect, h);
                     }
+                    Self::push_state_to_slot(app, state, &slot);
                 }
             }
         }
@@ -482,13 +484,36 @@ impl WallpaperManager {
                 }
             });
 
-            if let Err(err) = builder.build() {
-                logger::log(&format!("Failed creating window '{label}': {err}"));
-                if let Ok(mut active) = state.active_windows.lock() {
-                    active.remove(&slot);
+            let win = match builder.build() {
+                Ok(w) => w,
+                Err(err) => {
+                    logger::log(&format!("Failed creating window '{label}': {err}"));
+                    if let Ok(mut active) = state.active_windows.lock() {
+                        active.remove(&slot);
+                    }
+                    return Err(format!("Failed creating wallpaper window: {err}"));
                 }
-                return Err(format!("Failed creating wallpaper window: {err}"));
-            }
+            };
+
+            let app_dpi = app.clone();
+            let state_dpi = Arc::clone(state);
+            win.on_window_event(move |event| {
+                if matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. }) {
+                    let a = app_dpi.clone();
+                    let s = Arc::clone(&state_dpi);
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        let _guard = s.reconcile_lock.lock().await;
+                        let a_b = a.clone();
+                        let s_b = Arc::clone(&s);
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            Self::verify_and_repair_window_geometry(&a_b, &s_b);
+                        })
+                        .await;
+                    });
+                }
+            });
+
             logger::log(&format!(
                 "Created wallpaper window '{label}' for slot '{slot}' wp='{}'",
                 item.id
@@ -657,6 +682,100 @@ impl WallpaperManager {
         let _ = win.eval(&js);
     }
 
+    fn has_window_geometry_drift(app: &AppHandle, state: &Arc<AppState>) -> bool {
+        #[cfg(not(windows))]
+        {
+            let _ = (app, state);
+            false
+        }
+        #[cfg(windows)]
+        {
+            let entries: Vec<ActiveWindowEntry> = state
+                .active_windows
+                .lock()
+                .map(|m| {
+                    m.values()
+                        .filter(|e| e.ready && e.attached)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if entries.is_empty() {
+                return false;
+            }
+            let Some(host) = win32_embed::detect_desktop_host() else {
+                return false;
+            };
+            for entry in entries {
+                let Some(win) = app.get_webview_window(&entry.window_label) else {
+                    continue;
+                };
+                if let Ok(hwnd) = win.hwnd() {
+                    let raw_hwnd = hwnd.0 as isize;
+                    let actual_parent = win32_embed::get_window_parent(raw_hwnd);
+                    let actual_rect = win32_embed::get_window_client_screen_rect(raw_hwnd);
+                    if actual_parent != Some(host.parent_hwnd) || actual_rect != Some(entry.rect) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    pub fn verify_and_repair_window_geometry(app: &AppHandle, state: &Arc<AppState>) {
+        #[cfg(not(windows))]
+        {
+            let _ = (app, state);
+        }
+        #[cfg(windows)]
+        {
+            let entries: Vec<ActiveWindowEntry> = state
+                .active_windows
+                .lock()
+                .map(|m| {
+                    m.values()
+                        .filter(|e| e.ready && e.attached)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if entries.is_empty() {
+                return;
+            }
+            let Some(host) = win32_embed::detect_desktop_host() else {
+                return;
+            };
+
+            for entry in entries {
+                let Some(win) = app.get_webview_window(&entry.window_label) else {
+                    continue;
+                };
+                if let Ok(hwnd) = win.hwnd() {
+                    let raw_hwnd = hwnd.0 as isize;
+                    let actual_parent = win32_embed::get_window_parent(raw_hwnd);
+                    let actual_rect = win32_embed::get_window_client_screen_rect(raw_hwnd);
+                    if actual_parent != Some(host.parent_hwnd) || actual_rect != Some(entry.rect) {
+                        logger::log(&format!(
+                            "Repairing window geometry drift for '{}' expected rect={:?} parent=0x{:X}, actual rect={:?} parent={:?}",
+                            entry.window_label,
+                            entry.rect,
+                            host.parent_hwnd,
+                            actual_rect,
+                            actual_parent.map(|p| format!("0x{p:X}"))
+                        ));
+                        let _ = win32_embed::reposition_window_in_desktop(
+                            raw_hwnd,
+                            entry.rect,
+                            host,
+                        );
+                        Self::push_state_to_slot(app, state, &entry.slot_key);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn spawn_resilience_watcher(app: AppHandle, state: Arc<AppState>) {
         tauri::async_runtime::spawn(async move {
             let mut last_progman: isize = win32_embed::current_progman_hwnd();
@@ -679,6 +798,9 @@ impl WallpaperManager {
 
                 let monitors_changed = cur_monitors != last_monitors;
                 let explorer_restarted = cur_progman != 0 && cur_progman != last_progman;
+                if cur_progman != 0 {
+                    last_progman = cur_progman;
+                }
 
                 if monitors_changed {
                     last_monitors = cur_monitors.clone();
@@ -692,32 +814,67 @@ impl WallpaperManager {
                             .read()
                             .map(|s| s.display_mode.clone())
                             .unwrap_or_default();
-                        let _ = Self::reconcile_windows(&app, &state, &mode, &cur_monitors);
+                        let app_c = app.clone();
+                        let st_c = Arc::clone(&state);
+                        let mons_c = cur_monitors.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            let _ = Self::reconcile_windows(&app_c, &st_c, &mode, &mons_c);
+                        })
+                        .await;
+
+                        // Progman can update its own client origin asynchronously after WM_DISPLAYCHANGE.
+                        let app_follow = app.clone();
+                        let st_follow = Arc::clone(&state);
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                            let _guard = st_follow.reconcile_lock.lock().await;
+                            let a_b = app_follow.clone();
+                            let s_b = Arc::clone(&st_follow);
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                Self::verify_and_repair_window_geometry(&a_b, &s_b);
+                            })
+                            .await;
+                        });
                     }
                     let _ = app.emit("papyrus://monitors-changed", cur_monitors);
                 } else if explorer_restarted {
-                    last_progman = cur_progman;
                     if has_active {
-                        if let Some(host) = win32_embed::detect_desktop_host() {
-                            let entries: Vec<ActiveWindowEntry> = state
-                                .active_windows
-                                .lock()
-                                .map(|m| m.values().cloned().collect())
-                                .unwrap_or_default();
-                            for entry in entries {
-                                if let Some(win) = app.get_webview_window(&entry.window_label) {
-                                    #[cfg(windows)]
-                                    if let Ok(hwnd) = win.hwnd() {
-                                        let _ = win32_embed::attach_window_to_desktop(
-                                            hwnd.0 as isize,
-                                            entry.rect,
-                                            host,
-                                        );
+                        let _guard = state.reconcile_lock.lock().await;
+                        let app_c = app.clone();
+                        let st_c = Arc::clone(&state);
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            if let Some(host) = win32_embed::detect_desktop_host() {
+                                let entries: Vec<ActiveWindowEntry> = st_c
+                                    .active_windows
+                                    .lock()
+                                    .map(|m| m.values().cloned().collect())
+                                    .unwrap_or_default();
+                                for entry in entries {
+                                    if let Some(win) = app_c.get_webview_window(&entry.window_label)
+                                    {
+                                        #[cfg(windows)]
+                                        if let Ok(hwnd) = win.hwnd() {
+                                            let _ = win32_embed::attach_window_to_desktop(
+                                                hwnd.0 as isize,
+                                                entry.rect,
+                                                host,
+                                            );
+                                            Self::push_state_to_slot(&app_c, &st_c, &entry.slot_key);
+                                        }
                                     }
                                 }
                             }
-                        }
+                        })
+                        .await;
                     }
+                } else if has_active && Self::has_window_geometry_drift(&app, &state) {
+                    let _guard = state.reconcile_lock.lock().await;
+                    let app_c = app.clone();
+                    let st_c = Arc::clone(&state);
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        Self::verify_and_repair_window_geometry(&app_c, &st_c);
+                    })
+                    .await;
                 }
             }
         });

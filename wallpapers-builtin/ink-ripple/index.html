@@ -31,6 +31,7 @@
     let dpr = 1;
     let pointer = { x: 0.5, y: 0.45, vx: 0, vy: 0, active: false };
     let smooth = { x: 0.5, y: 0.45 };
+    let lastClickAt = 0;
     const ripples = [];
     const motes = Array.from({ length: 44 }, (_, i) => ({
       x: Math.random(),
@@ -51,6 +52,9 @@
     }
 
     function addRipple(nx, ny) {
+      const now = performance.now();
+      if (now - lastClickAt < 40) return;
+      lastClickAt = now;
       ripples.push({ x: nx * w, y: ny * h, r: 8, alpha: 0.55 });
       if (ripples.length > 8) ripples.shift();
     }
