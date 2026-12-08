@@ -14,6 +14,7 @@ pub struct ActiveWindowEntry {
     pub rect: (i32, i32, i32, i32),
     pub scale_factor: f64,
     pub is_external: bool,
+    pub hardware_acceleration: bool,
     pub cursor_enabled: bool,
     pub effective_fps: u32,
     pub effective_quality: f32,
@@ -33,6 +34,7 @@ pub struct AppState {
     pub next_window_gen: AtomicU64,
     pub manual_paused: AtomicBool,
     pub global_pause_reason: RwLock<Option<String>>,
+    pub per_monitor_pause_reason: RwLock<Option<String>>,
     pub paused_monitors: RwLock<HashSet<String>>,
     pub on_battery: AtomicBool,
     pub desktop_mode: RwLock<String>,
@@ -62,6 +64,7 @@ impl AppState {
             next_window_gen: AtomicU64::new(1),
             manual_paused: AtomicBool::new(false),
             global_pause_reason: RwLock::new(None),
+            per_monitor_pause_reason: RwLock::new(None),
             paused_monitors: RwLock::new(HashSet::new()),
             on_battery: AtomicBool::new(false),
             desktop_mode: RwLock::new("detecting".to_string()),
@@ -91,18 +94,27 @@ impl AppState {
             .read()
             .ok()
             .and_then(|g| g.clone());
+        let per_monitor_reason = self
+            .per_monitor_pause_reason
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
         let paused_monitors: Vec<String> = self
             .paused_monitors
             .read()
             .map(|s| s.iter().cloned().collect())
             .unwrap_or_default();
-        let active_wallpaper_ids = self
+        let (active_wallpaper_ids, total_active, paused_active) = self
             .active_windows
             .lock()
             .map(|m| {
-                m.iter()
+                let ids = m
+                    .iter()
                     .map(|(k, v)| (k.clone(), v.wallpaper_id.clone()))
-                    .collect()
+                    .collect();
+                let total = m.len();
+                let paused_cnt = m.values().filter(|v| v.paused).count();
+                (ids, total, paused_cnt)
             })
             .unwrap_or_default();
         let server_port = self.server_port.read().map(|p| *p).unwrap_or(0);
@@ -113,14 +125,23 @@ impl AppState {
             .unwrap_or_else(|_| "unknown".to_string());
         let on_battery = self.on_battery.load(Ordering::Relaxed);
 
+        let all_active_paused = total_active > 0 && paused_active == total_active;
+        let paused = manual_paused || global_reason.is_some() || all_active_paused;
+
         let pause_reason = if manual_paused {
             Some("Paused manually".to_string())
-        } else {
+        } else if global_reason.is_some() {
             global_reason
+        } else if all_active_paused {
+            per_monitor_reason.or_else(|| Some("Fullscreen app active".to_string()))
+        } else if paused_active > 0 {
+            Some(format!("Paused on {paused_active} of {total_active} displays"))
+        } else {
+            None
         };
 
         RuntimeStatus {
-            paused: pause_reason.is_some(),
+            paused,
             manual_paused,
             pause_reason,
             paused_monitors,

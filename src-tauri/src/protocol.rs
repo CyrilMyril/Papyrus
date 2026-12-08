@@ -77,13 +77,15 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
   var activeHandleMap = new Map();
   var lastFrameAt = 0;
   var hasPaintedInitial = false;
+  var allowOnePausedFrame = false;
 
   function pumpRaf(ts) {
     rafPumpScheduled = false;
-    if (state.performance.paused && hasPaintedInitial) return;
+    var forcedPausedFrame = state.performance.paused && allowOnePausedFrame;
+    if (state.performance.paused && hasPaintedInitial && !forcedPausedFrame) return;
 
     var fps = state.performance.targetFps || 0;
-    if (fps > 0 && hasPaintedInitial) {
+    if (fps > 0 && hasPaintedInitial && !forcedPausedFrame) {
       var minDelta = 1000 / fps;
       if (lastFrameAt > 0 && (ts - lastFrameAt) < (minDelta - 1.5)) {
         if (pendingRafQueue.length > 0 && !rafPumpScheduled) {
@@ -95,6 +97,7 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
     }
     lastFrameAt = ts;
     hasPaintedInitial = true;
+    allowOnePausedFrame = false;
 
     var batch = pendingRafQueue;
     pendingRafQueue = [];
@@ -107,11 +110,21 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
   }
 
   function schedulePumpIfNeeded() {
-    if ((!state.performance.paused || !hasPaintedInitial) && pendingRafQueue.length > 0 && !rafPumpScheduled) {
+    if ((!state.performance.paused || !hasPaintedInitial || allowOnePausedFrame) && pendingRafQueue.length > 0 && !rafPumpScheduled) {
       rafPumpScheduled = true;
       nativeRAF(pumpRaf);
     }
   }
+
+  function requestOnePausedFrame() {
+    if (!state.performance.paused || pendingRafQueue.length === 0) return;
+    allowOnePausedFrame = true;
+    schedulePumpIfNeeded();
+  }
+
+  window.addEventListener('resize', function() {
+    if (state.performance.paused) requestOnePausedFrame();
+  });
 
   window.requestAnimationFrame = function(cb) {
     var id = nextSeqId++;
@@ -252,12 +265,14 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
     }
     if (payload.performance !== undefined) {
       var prevPaused = state.performance.paused;
+      var prevQuality = state.performance.qualityScale;
       state.performance = Object.assign({}, state.performance, payload.performance);
       if (prevPaused !== state.performance.paused) {
         syncMediaPlayback(state.performance.paused);
         if (state.performance.paused) {
           stopTimeTicker();
         } else {
+          allowOnePausedFrame = false;
           lastFrameAt = 0;
           state.time = makeTimeSnapshot(new Date());
           emit('time', state.time);
@@ -266,6 +281,9 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
         }
       }
       emit('performance', state.performance);
+      if (state.performance.paused && (!prevPaused || state.performance.qualityScale !== prevQuality)) {
+        requestOnePausedFrame();
+      }
     }
     if (payload.wallpaperSettings !== undefined) {
       try {

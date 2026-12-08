@@ -93,6 +93,7 @@ export interface AppSettings {
   spanWallpaperId: string | null;
   globalFpsCap: number;
   qualityScale: number;
+  hardwareAcceleration: boolean;
   pauseOnFullscreen: boolean;
   pauseOnMaximized: boolean;
   pauseOnBattery: boolean;

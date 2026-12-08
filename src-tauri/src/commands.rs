@@ -302,12 +302,13 @@ pub async fn update_settings(
     let st = state.inner().clone();
     let _lock = st.reconcile_lock.lock().await;
 
-    let (prev_mode, prev_unit, prev_loc_mode, prev_manual_loc) = st
+    let (prev_mode, prev_hw_accel, prev_unit, prev_loc_mode, prev_manual_loc) = st
         .settings
         .read()
         .map(|s| {
             (
                 s.display_mode.clone(),
+                s.hardware_acceleration,
                 s.weather_unit.clone(),
                 s.location_mode.clone(),
                 s.manual_location.as_ref().map(|l| (l.latitude, l.longitude)),
@@ -322,7 +323,7 @@ pub async fn update_settings(
         guard.clone()
     };
 
-    if saved.display_mode != prev_mode {
+    if saved.display_mode != prev_mode || saved.hardware_acceleration != prev_hw_accel {
         let monitors = st
             .monitors
             .read()

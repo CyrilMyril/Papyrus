@@ -79,10 +79,17 @@
         : Math.min(window.devicePixelRatio || 1, 2);
       w = Math.max(1, window.innerWidth);
       h = Math.max(1, window.innerHeight);
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
+      const nextW = Math.round(w * dpr);
+      const nextH = Math.round(h * dpr);
+      const sizeChanged = canvas.width !== nextW || canvas.height !== nextH;
+      if (sizeChanged) {
+        canvas.width = nextW;
+        canvas.height = nextH;
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      paperPattern = ctx.createPattern(paperCanvas, 'repeat');
+      if (sizeChanged || !paperPattern) {
+        paperPattern = ctx.createPattern(paperCanvas, 'repeat');
+      }
     }
 
     window.addEventListener('resize', resize);

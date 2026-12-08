@@ -37,6 +37,8 @@ export function renderPerformanceView(
               ${
                 runtime.paused
                   ? `Currently paused: ${escapeHtml(runtime.pauseReason || 'Auto-paused')}`
+                  : runtime.pausedMonitors.length > 0 && runtime.pauseReason
+                  ? escapeHtml(runtime.pauseReason)
                   : runtime.onBattery
                   ? 'Running on battery power'
                   : 'Running smoothly with low-overhead scheduling'
@@ -132,6 +134,16 @@ export function renderPerformanceView(
 
         <div class="setting-row">
           <div>
+            <div class="setting-label">Hardware Acceleration (GPU)</div>
+            <div class="setting-help">Use GPU acceleration for smoother rendering and lower CPU usage. Turn off to render wallpapers on the CPU and avoid GPU usage.</div>
+          </div>
+          <input type="checkbox" class="switch" id="perf-hw-accel" ${
+            settings.hardwareAcceleration ? 'checked' : ''
+          } />
+        </div>
+
+        <div class="setting-row">
+          <div>
             <div class="setting-label">Global Cursor Tracking</div>
             <div class="setting-help">Forward desktop cursor movement &amp; clicks to interactive wallpapers.</div>
           </div>
@@ -167,6 +179,7 @@ export function renderPerformanceView(
   bindToggle('#perf-battery', 'pauseOnBattery');
   bindToggle('#perf-lock', 'pauseOnLock');
   bindToggle('#perf-permon', 'pausePerMonitor');
+  bindToggle('#perf-hw-accel', 'hardwareAcceleration');
   bindToggle('#perf-cursor', 'cursorTrackingGlobal');
   bindToggle('#perf-cursor-desk', 'cursorOnlyOnDesktop');
 

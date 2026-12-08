@@ -264,8 +264,16 @@ function renderActiveView(): void {
       settings,
       runtime,
       onUpdateSettings: async (next) => {
+        const hwChanged = next.hardwareAcceleration !== settings.hardwareAcceleration;
         settings = await api.updateSettings(next);
         renderActiveView();
+        if (hwChanged) {
+          showToast(
+            settings.hardwareAcceleration
+              ? 'Hardware acceleration (GPU) enabled'
+              : 'Hardware acceleration disabled — rendering on CPU'
+          );
+        }
       },
     });
     return;

@@ -50,6 +50,8 @@ export function renderSidebar(container: HTMLElement, props: SidebarProps): void
       ? 'No active wallpaper'
       : props.runtime.paused
       ? props.runtime.pauseReason || 'Paused'
+      : props.runtime.pausedMonitors.length > 0 && props.runtime.pauseReason
+      ? props.runtime.pauseReason
       : `Active (${activeCount} ${activeCount === 1 ? 'display' : 'displays'})`;
 
   container.innerHTML = `

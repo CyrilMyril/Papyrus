@@ -195,6 +195,8 @@ pub struct AppSettings {
     #[serde(default = "default_one")]
     pub quality_scale: f32,
     #[serde(default = "default_true")]
+    pub hardware_acceleration: bool,
+    #[serde(default = "default_true")]
     pub pause_on_fullscreen: bool,
     #[serde(default)]
     pub pause_on_maximized: bool,
@@ -232,6 +234,7 @@ impl Default for AppSettings {
             span_wallpaper_id: None,
             global_fps_cap: 60,
             quality_scale: 1.0,
+            hardware_acceleration: true,
             pause_on_fullscreen: true,
             pause_on_maximized: false,
             pause_on_battery: true,
@@ -367,5 +370,19 @@ mod tests {
         assert!((back.zoom - 1.35).abs() < 0.001);
         assert!((back.offset_x - (-12.0)).abs() < 0.001);
         assert!((back.offset_y - 8.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn app_settings_hardware_acceleration_defaults_true_and_roundtrips() {
+        let legacy_json = r#"{"globalFpsCap":60,"qualityScale":1.0}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy app settings");
+        assert!(parsed.hardware_acceleration);
+
+        let mut custom = AppSettings::default();
+        assert!(custom.hardware_acceleration);
+        custom.hardware_acceleration = false;
+        let out = serde_json::to_string(&custom).expect("serialize app settings");
+        let back: AppSettings = serde_json::from_str(&out).expect("deserialize app settings");
+        assert!(!back.hardware_acceleration);
     }
 }

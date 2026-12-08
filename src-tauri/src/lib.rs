@@ -47,13 +47,21 @@ pub fn open_or_focus_main_window(app: &AppHandle, state: &Arc<AppState>) {
 
     let app_c = app.clone();
     let st_c = Arc::clone(state);
-    if let Ok(win) = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .title("Papyrus")
-        .inner_size(1140.0, 740.0)
-        .min_inner_size(860.0, 580.0)
-        .center()
-        .build()
-    {
+    let hw_accel = state
+        .settings
+        .read()
+        .map(|s| s.hardware_acceleration)
+        .unwrap_or(true);
+    let builder = desktop::configure_webview_gpu(
+        WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            .title("Papyrus")
+            .inner_size(1140.0, 740.0)
+            .min_inner_size(860.0, 580.0)
+            .center(),
+        &state.data_dir,
+        hw_accel,
+    );
+    if let Ok(win) = builder.build() {
         let win_c = win.clone();
         win.on_window_event(move |event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

@@ -79,13 +79,21 @@
         : Math.min(window.devicePixelRatio || 1, 2);
       w = Math.max(1, window.innerWidth);
       h = Math.max(1, window.innerHeight);
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
+      const nextW = Math.round(w * dpr);
+      const nextH = Math.round(h * dpr);
+      if (canvas.width !== nextW || canvas.height !== nextH) {
+        canvas.width = nextW;
+        canvas.height = nextH;
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      cols = w >= h ? 52 : 32;
-      rows = w >= h ? 32 : 52;
-      field = new Float32Array((cols + 1) * (rows + 1));
+      const nextCols = w >= h ? 52 : 32;
+      const nextRows = w >= h ? 32 : 52;
+      if (nextCols !== cols || nextRows !== rows) {
+        cols = nextCols;
+        rows = nextRows;
+        field = new Float32Array((cols + 1) * (rows + 1));
+      }
     }
 
     window.addEventListener('resize', resize);

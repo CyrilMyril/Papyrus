@@ -15,6 +15,22 @@ use crate::state::{ActiveWindowEntry, AppState};
 
 pub struct WallpaperManager;
 
+pub const SW_WEBVIEW_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --disable-gpu --disable-gpu-compositing";
+
+pub fn configure_webview_gpu<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+    data_dir: &std::path::Path,
+    hardware_acceleration: bool,
+) -> WebviewWindowBuilder<'a, R, M> {
+    if hardware_acceleration {
+        builder
+    } else {
+        builder
+            .data_directory(data_dir.join("webview2-sw"))
+            .additional_browser_args(SW_WEBVIEW_BROWSER_ARGS)
+    }
+}
+
 pub fn make_window_label(slot: &str, is_external: bool, gen: u64) -> String {
     let safe_slot: String = slot
         .chars()
@@ -44,10 +60,12 @@ fn plan_existing_slot(
     existing: Option<&ActiveWindowEntry>,
     target_wallpaper_id: &str,
     wants_external: bool,
+    wants_hardware_acceleration: bool,
 ) -> SlotPlan {
     match existing {
         None => SlotPlan::CreateNew,
         Some(e) if e.is_external != wants_external => SlotPlan::CreateNew,
+        Some(e) if e.hardware_acceleration != wants_hardware_acceleration => SlotPlan::CreateNew,
         Some(e) if e.wallpaper_id == target_wallpaper_id => SlotPlan::RepositionOnly,
         Some(e) if !e.is_external && e.ready => SlotPlan::ReuseInPlace,
         Some(_) => SlotPlan::CreateNew,
@@ -331,7 +349,12 @@ impl WallpaperManager {
 
             for (slot, (item, mon_id, rect, scale)) in desired {
                 let wants_ext = item.wallpaper_type == WallpaperType::WebUrl;
-                let plan = plan_existing_slot(active.get(&slot), &item.id, wants_ext);
+                let plan = plan_existing_slot(
+                    active.get(&slot),
+                    &item.id,
+                    wants_ext,
+                    settings.hardware_acceleration,
+                );
 
                 match plan {
                     SlotPlan::RepositionOnly => {
@@ -435,6 +458,7 @@ impl WallpaperManager {
                 rect,
                 scale_factor: scale,
                 is_external,
+                hardware_acceleration: settings.hardware_acceleration,
                 cursor_enabled: item.settings.cursor_enabled,
                 effective_fps: item.settings.fps_override.unwrap_or(settings.global_fps_cap),
                 effective_quality: item.settings.quality_override.unwrap_or(settings.quality_scale),
@@ -465,6 +489,8 @@ impl WallpaperManager {
                 .background_color(Color(20, 18, 16, 255))
                 .position(logical_x, logical_y)
                 .inner_size(logical_w, logical_h);
+
+            builder = configure_webview_gpu(builder, &state.data_dir, settings.hardware_acceleration);
 
             if is_external {
                 builder = builder.initialization_script(PAPYRUS_BRIDGE_JS);
@@ -515,8 +541,8 @@ impl WallpaperManager {
             });
 
             logger::log(&format!(
-                "Created wallpaper window '{label}' for slot '{slot}' wp='{}'",
-                item.id
+                "Created wallpaper window '{label}' for slot '{slot}' wp='{}' hw_accel={}",
+                item.id, settings.hardware_acceleration
             ));
         }
 
@@ -588,12 +614,8 @@ impl WallpaperManager {
         let mut changed_slots = Vec::new();
         if let Ok(mut active) = state.active_windows.lock() {
             for (slot, entry) in active.iter_mut() {
-                let mon_paused = entry
-                    .monitor_id
-                    .as_ref()
-                    .map(|m| paused_mons.contains(m))
-                    .unwrap_or(false);
-                let should_pause = global_paused || mon_paused;
+                let should_pause =
+                    should_pause_window(entry.monitor_id.as_deref(), global_paused, &paused_mons);
                 if entry.paused != should_pause {
                     entry.paused = should_pause;
                     changed_slots.push(slot.clone());
@@ -881,6 +903,21 @@ impl WallpaperManager {
     }
 }
 
+fn should_pause_window(
+    monitor_id: Option<&str>,
+    global_paused: bool,
+    paused_monitors: &HashSet<String>,
+) -> bool {
+    if global_paused {
+        return true;
+    }
+    match monitor_id {
+        Some(mon_id) => paused_monitors.contains(mon_id),
+        // Span mode covers all monitors in a single window: pause whenever any monitor is covered
+        None => !paused_monitors.is_empty(),
+    }
+}
+
 fn url_from_str(s: &str) -> Result<tauri::Url, String> {
     s.parse::<tauri::Url>()
         .map_err(|e| format!("Invalid URL '{s}': {e}"))
@@ -910,6 +947,7 @@ mod tests {
             rect: (0, 0, 1920, 1080),
             scale_factor: 1.0,
             is_external: false,
+            hardware_acceleration: true,
             cursor_enabled: true,
             effective_fps: 60,
             effective_quality: 1.0,
@@ -919,19 +957,23 @@ mod tests {
         };
 
         assert_eq!(
-            plan_existing_slot(Some(&local_ready), "wp-a", false),
+            plan_existing_slot(Some(&local_ready), "wp-a", false, true),
             SlotPlan::RepositionOnly
         );
         assert_eq!(
-            plan_existing_slot(Some(&local_ready), "wp-b", false),
+            plan_existing_slot(Some(&local_ready), "wp-b", false, true),
             SlotPlan::ReuseInPlace
         );
         assert_eq!(
-            plan_existing_slot(Some(&local_ready), "wp-web", true),
+            plan_existing_slot(Some(&local_ready), "wp-a", false, false),
             SlotPlan::CreateNew
         );
         assert_eq!(
-            plan_existing_slot(None, "wp-a", false),
+            plan_existing_slot(Some(&local_ready), "wp-web", true, true),
+            SlotPlan::CreateNew
+        );
+        assert_eq!(
+            plan_existing_slot(None, "wp-a", false, true),
             SlotPlan::CreateNew
         );
     }
@@ -951,5 +993,28 @@ mod tests {
             Some("wp-1")
         );
         assert!(!settings.monitor_assignments.contains_key("display2"));
+    }
+
+    #[test]
+    fn span_and_independent_windows_follow_per_monitor_pause_rules() {
+        let mut paused_mons = HashSet::new();
+        assert!(!should_pause_window(None, false, &paused_mons));
+        assert!(!should_pause_window(Some("display2"), false, &paused_mons));
+
+        paused_mons.insert("display2".into());
+        // Span window (None) pauses when one or more monitors are covered
+        assert!(should_pause_window(None, false, &paused_mons));
+        // Independent window only pauses on its own monitor
+        assert!(should_pause_window(Some("display2"), false, &paused_mons));
+        assert!(!should_pause_window(Some("display1"), false, &paused_mons));
+
+        paused_mons.insert("display1".into());
+        assert!(should_pause_window(None, false, &paused_mons));
+        assert!(should_pause_window(Some("display1"), false, &paused_mons));
+
+        // Global pause always pauses every window regardless of paused_monitors
+        paused_mons.clear();
+        assert!(should_pause_window(None, true, &paused_mons));
+        assert!(should_pause_window(Some("display1"), true, &paused_mons));
     }
 }
