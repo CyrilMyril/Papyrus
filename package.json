@@ -1,0 +1,23 @@
+{
+  "name": "papyrus",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Minimalist, resource-efficient live wallpaper engine for Windows",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/plugin-dialog": "^2.2.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.0"
+  }
+}

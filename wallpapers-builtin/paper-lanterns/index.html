@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dusk Lanterns</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #14151D;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="dusk"></canvas>
+  <script>
+    const canvas = document.getElementById('dusk');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let w = 0, h = 0, dpr = 1;
+    let pointer = { x: 0.5, y: 0.55 };
+    let smooth = { x: 0.5, y: 0.55 };
+    let lastClickAt = 0;
+    let weatherState = { condition: 'clear', windKph: 6, cloudCover: 15 };
+
+    const lanterns = [];
+    const weatherDrops = Array.from({ length: 95 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      len: 10 + Math.random() * 14,
+      sp: 0.45 + Math.random() * 0.45
+    }));
+
+    function makeLantern(nx, ny, depth, custom) {
+      return {
+        x: nx,
+        y: ny,
+        vx: (Math.random() - 0.5) * 0.008,
+        depth, // 0.35 (far) .. 1.0 (near)
+        speed: (0.011 + depth * 0.018) * (0.85 + Math.random() * 0.3),
+        swayPhase: Math.random() * Math.PI * 2,
+        swayFreq: 0.8 + Math.random() * 0.7,
+        glowShift: Math.random() * 0.25,
+        custom: Boolean(custom)
+      };
+    }
+
+    for (let i = 0; i < 24; i++) {
+      const depth = 0.35 + ((i % 6) / 5) * 0.65;
+      lanterns.push(makeLantern(Math.random(), Math.random(), depth, false));
+    }
+
+    function spawnLantern(nx, ny) {
+      const now = performance.now();
+      if (now - lastClickAt < 40) return;
+      lastClickAt = now;
+      if (lanterns.length >= 38) {
+        const idx = lanterns.findIndex((l) => l.custom);
+        if (idx >= 0) lanterns.splice(idx, 1);
+      }
+      lanterns.push(makeLantern(nx, ny, 0.78 + Math.random() * 0.22, true));
+    }
+
+    function resize() {
+      const api = window.papyrus;
+      dpr = api && typeof api.getEffectiveDpr === 'function'
+        ? api.getEffectiveDpr()
+        : Math.min(window.devicePixelRatio || 1, 2);
+      w = Math.max(1, window.innerWidth);
+      h = Math.max(1, window.innerHeight);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    window.addEventListener('resize', resize);
+    window.addEventListener('pointermove', (e) => {
+      pointer.x = e.clientX / Math.max(1, w);
+      pointer.y = e.clientY / Math.max(1, h);
+    });
+    window.addEventListener('pointerdown', (e) => {
+      spawnLantern(e.clientX / Math.max(1, w), e.clientY / Math.max(1, h));
+    });
+
+    if (window.papyrus) {
+      window.papyrus.onCursor((c) => {
+        pointer.x = c.normX;
+        pointer.y = c.normY;
+        if (c.justPressed) spawnLantern(c.normX, c.normY);
+      });
+      window.papyrus.onWeather((wx) => {
+        if (!wx) return;
+        weatherState = {
+          condition: wx.condition || 'clear',
+          windKph: typeof wx.windKph === 'number' ? wx.windKph : 6,
+          cloudCover: typeof wx.cloudCover === 'number' ? wx.cloudCover : 15
+        };
+      });
+      window.papyrus.onPerformance(() => resize());
+      if (window.papyrus.weather) {
+        weatherState = {
+          condition: window.papyrus.weather.condition || 'clear',
+          windKph: window.papyrus.weather.windKph ?? 6,
+          cloudCover: window.papyrus.weather.cloudCover ?? 15
+        };
+      }
+    }
+
+    resize();
+
+    let elapsed = 0;
+    let lastNow = performance.now();
+
+    function drawLantern(l, px, py, windTilt) {
+      const baseSize = Math.min(w, h) * 0.042;
+      const lh = baseSize * (0.65 + l.depth * 0.72);
+      const lw = lh * 0.68;
+      const cx = l.x * w;
+      const cy = l.y * h;
+
+      const distToCursor = Math.hypot(cx - px, cy - py);
+      const cursorBoost = Math.max(0, 1 - distToCursor / (Math.min(w, h) * 0.34));
+      const flicker = 0.92 + 0.08 * Math.sin(elapsed * 4.2 + l.swayPhase);
+      const glowRadius = lh * (2.6 + cursorBoost * 1.15) * flicker;
+
+      // Soft warm radial aura
+      const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowRadius);
+      halo.addColorStop(0, `rgba(255, 224, 168, ${(0.36 + l.depth * 0.16 + cursorBoost * 0.22).toFixed(3)})`);
+      halo.addColorStop(0.42, `rgba(220, 126, 88, ${(0.14 + l.depth * 0.08 + cursorBoost * 0.1).toFixed(3)})`);
+      halo.addColorStop(1, 'rgba(220, 126, 88, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(cx, cy, glowRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tilted rounded paper lantern shell
+      const sway = Math.sin(elapsed * l.swayFreq + l.swayPhase) * 0.07 + windTilt * 0.45;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(sway);
+
+      const rx = lw * 0.5;
+      const ry = lh * 0.5;
+      const r = Math.min(rx * 0.55, 10);
+
+      // Paper body gradient
+      const bodyGrad = ctx.createLinearGradient(0, -ry, 0, ry);
+      bodyGrad.addColorStop(0, `rgba(214, 114, 72, ${(0.72 + l.depth * 0.2).toFixed(2)})`);
+      bodyGrad.addColorStop(0.65, `rgba(246, 174, 112, ${(0.84 + l.depth * 0.14).toFixed(2)})`);
+      bodyGrad.addColorStop(1, '#FFF1D2');
+
+      ctx.beginPath();
+      ctx.roundRect(-rx, -ry, lw, lh, r);
+      ctx.fillStyle = bodyGrad;
+      ctx.fill();
+
+      // Delicate horizontal bamboo ribs
+      ctx.strokeStyle = 'rgba(110, 52, 28, 0.28)';
+      ctx.lineWidth = Math.max(0.7, lw * 0.03);
+      ctx.beginPath();
+      ctx.moveTo(-rx * 0.92, -ry * 0.28);
+      ctx.lineTo(rx * 0.92, -ry * 0.28);
+      ctx.moveTo(-rx * 0.92, ry * 0.22);
+      ctx.lineTo(rx * 0.92, ry * 0.22);
+      ctx.stroke();
+
+      // Warm candle core near base
+      const core = ctx.createRadialGradient(0, ry * 0.45, 0, 0, ry * 0.45, lw * 0.42);
+      core.addColorStop(0, 'rgba(255, 251, 236, 0.96)');
+      core.addColorStop(1, 'rgba(255, 212, 146, 0)');
+      ctx.fillStyle = core;
+      ctx.beginPath();
+      ctx.arc(0, ry * 0.45, lw * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Rim cap
+      ctx.fillStyle = 'rgba(42, 27, 20, 0.65)';
+      ctx.fillRect(-rx * 0.58, ry - 1.5, lw * 0.58, 2.2);
+      ctx.restore();
+    }
+
+    function frame(now) {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
+      const motion = reduceMotion ? 0.25 : 1;
+      elapsed += dt * motion;
+
+      smooth.x += (pointer.x - smooth.x) * 0.07;
+      smooth.y += (pointer.y - smooth.y) * 0.07;
+      const px = smooth.x * w;
+      const py = smooth.y * h;
+
+      // Twilight sky gradient
+      const bg = ctx.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, '#12131C');
+      bg.addColorStop(0.55, '#201918');
+      bg.addColorStop(1, '#362319');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      // Warm horizon haze
+      const haze = ctx.createRadialGradient(w * 0.5, h * 0.98, 10, w * 0.5, h * 0.98, Math.max(w, h) * 0.65);
+      haze.addColorStop(0, 'rgba(220, 126, 88, 0.24)');
+      haze.addColorStop(0.55, 'rgba(140, 74, 48, 0.09)');
+      haze.addColorStop(1, 'rgba(18, 19, 28, 0)');
+      ctx.fillStyle = haze;
+      ctx.fillRect(0, 0, w, h);
+
+      const windNorm = Math.min(1, (weatherState.windKph || 0) / 45);
+      const windDrift = (0.004 + windNorm * 0.022);
+      const windTilt = Math.min(0.28, windNorm * 0.26);
+
+      // Update lantern physics sorted back-to-front
+      lanterns.sort((a, b) => a.depth - b.depth);
+      const cursorRadius = Math.min(w, h) * 0.26;
+
+      for (let i = lanterns.length - 1; i >= 0; i--) {
+        const l = lanterns[i];
+        l.y -= l.speed * dt * motion;
+        l.x += (windDrift * l.depth + Math.sin(elapsed * l.swayFreq + l.swayPhase) * 0.004 + l.vx) * dt * motion;
+        l.vx *= Math.pow(0.25, dt);
+
+        // Gentle cursor thermal breeze repulsion
+        const dx = l.x * w - px;
+        const dy = l.y * h - py;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 1 && dist < cursorRadius) {
+          const force = (1 - dist / cursorRadius) * 0.045 * dt * motion;
+          l.vx += (dx / dist) * force;
+          l.y -= force * 0.35;
+        }
+
+        if (l.y < -0.14) {
+          if (l.custom) {
+            lanterns.splice(i, 1);
+            continue;
+          }
+          l.y = 1.12;
+          l.x = Math.random();
+        }
+        if (l.x > 1.1) l.x = -0.08;
+        if (l.x < -0.1) l.x = 1.08;
+
+        drawLantern(l, px, py, windTilt);
+      }
+
+      // Weather overlays
+      const cond = weatherState.condition;
+      if (cond === 'fog' || cond === 'cloudy') {
+        const mistAlpha = cond === 'fog' ? 0.16 : 0.07;
+        const mist = ctx.createLinearGradient(0, h * 0.55, 0, h);
+        mist.addColorStop(0, 'rgba(232, 214, 198, 0)');
+        mist.addColorStop(1, `rgba(232, 214, 198, ${mistAlpha})`);
+        ctx.fillStyle = mist;
+        ctx.fillRect(0, h * 0.55, w, h * 0.45);
+      }
+      if (cond === 'rain' || cond === 'drizzle' || cond === 'thunderstorm') {
+        ctx.strokeStyle = 'rgba(246, 216, 186, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (const d of weatherDrops) {
+          d.y += d.sp * dt * motion;
+          d.x += (0.04 + windNorm * 0.08) * dt * motion;
+          if (d.y > 1.05) { d.y = -0.05; d.x = Math.random(); }
+          if (d.x > 1.05) d.x = -0.05;
+          const x = d.x * w, y = d.y * h;
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + 2 + windNorm * 4, y + d.len);
+        }
+        ctx.stroke();
+      } else if (cond === 'snow') {
+        ctx.fillStyle = 'rgba(252, 244, 232, 0.45)';
+        for (const d of weatherDrops) {
+          d.y += d.sp * 0.18 * dt * motion;
+          d.x += (Math.sin(elapsed + d.len) * 0.015 + windNorm * 0.03) * dt * motion;
+          if (d.y > 1.05) { d.y = -0.05; d.x = Math.random(); }
+          ctx.beginPath();
+          ctx.arc(d.x * w, d.y * h, 1.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Soft ink hill silhouette at base
+      const hillBase = h * 0.88 - (smooth.y - 0.5) * 10;
+      ctx.beginPath();
+      ctx.moveTo(0, h);
+      for (let x = 0; x <= w; x += 28) {
+        const y = hillBase + Math.sin(x * 0.0028 + 0.6) * (h * 0.028) + Math.cos(x * 0.0014) * (h * 0.018);
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(w, h);
+      ctx.closePath();
+      ctx.fillStyle = '#110F11';
+      ctx.fill();
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

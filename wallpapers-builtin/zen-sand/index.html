@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Karesansui Sand</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #ECE4D6;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="garden"></canvas>
+  <script>
+    const canvas = document.getElementById('garden');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let w = 0, h = 0, dpr = 1;
+    let pointer = { x: 0.5, y: 0.5, moved: false };
+    let smooth = { x: 0.5, y: 0.5 };
+    let lastClickAt = 0;
+
+    // Pre-rendered tileable fine sand grain so per-frame grain draw costs almost zero
+    const grainCanvas = document.createElement('canvas');
+    grainCanvas.width = 128;
+    grainCanvas.height = 128;
+    const gctx = grainCanvas.getContext('2d');
+    const img = gctx.createImageData(128, 128);
+    let seed = 1337;
+    function rand() {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    }
+    for (let i = 0; i < img.data.length; i += 4) {
+      const speck = rand();
+      const dark = speck < 0.5;
+      img.data[i] = dark ? 142 : 255;
+      img.data[i + 1] = dark ? 128 : 251;
+      img.data[i + 2] = dark ? 110 : 242;
+      img.data[i + 3] = speck < 0.14 ? 13 : speck > 0.88 ? 11 : 0;
+    }
+    gctx.putImageData(img, 0, 0);
+    let grainPattern = null;
+
+    // Three asymmetric basalt stones (normalized coordinates)
+    const stonesSpec = [
+      { nx: 0.34, ny: 0.47, rx: 0.056, ry: 0.040, rot: -0.18, seed: 11 },
+      { nx: 0.67, ny: 0.58, rx: 0.038, ry: 0.028, rot: 0.24, seed: 23 },
+      { nx: 0.56, ny: 0.35, rx: 0.024, ry: 0.018, rot: -0.08, seed: 37 }
+    ];
+
+    const trail = [];
+    const ripples = [];
+
+    function pushTrail(nx, ny, speed) {
+      if (reduceMotion) return;
+      const last = trail[trail.length - 1];
+      if (last && Math.hypot(last.nx - nx, last.ny - ny) < 0.012) return;
+      trail.push({
+        nx,
+        ny,
+        vx: last ? nx - last.nx : 0,
+        vy: last ? ny - last.ny : 0,
+        life: 1.0,
+        strength: Math.min(1.4, 0.55 + speed * 8)
+      });
+      if (trail.length > 42) trail.shift();
+    }
+
+    function addRipple(nx, ny) {
+      const now = performance.now();
+      if (now - lastClickAt < 40) return;
+      lastClickAt = now;
+      ripples.push({ nx, ny, radius: 0.01, alpha: 0.65 });
+      if (ripples.length > 6) ripples.shift();
+    }
+
+    function resize() {
+      const api = window.papyrus;
+      dpr = api && typeof api.getEffectiveDpr === 'function'
+        ? api.getEffectiveDpr()
+        : Math.min(window.devicePixelRatio || 1, 2);
+      w = Math.max(1, window.innerWidth);
+      h = Math.max(1, window.innerHeight);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      grainPattern = ctx.createPattern(grainCanvas, 'repeat');
+    }
+
+    window.addEventListener('resize', resize);
+    window.addEventListener('pointermove', (e) => {
+      const nx = e.clientX / Math.max(1, w);
+      const ny = e.clientY / Math.max(1, h);
+      const sp = Math.hypot(nx - pointer.x, ny - pointer.y);
+      pointer.x = nx;
+      pointer.y = ny;
+      pointer.moved = true;
+      pushTrail(nx, ny, sp);
+    });
+    window.addEventListener('pointerdown', (e) => {
+      addRipple(e.clientX / Math.max(1, w), e.clientY / Math.max(1, h));
+    });
+
+    if (window.papyrus) {
+      window.papyrus.onCursor((c) => {
+        const sp = Math.hypot(c.normX - pointer.x, c.normY - pointer.y);
+        pointer.x = c.normX;
+        pointer.y = c.normY;
+        pointer.moved = true;
+        pushTrail(c.normX, c.normY, sp);
+        if (c.justPressed) addRipple(c.normX, c.normY);
+      });
+      window.papyrus.onPerformance(() => resize());
+    }
+
+    resize();
+
+    function stonePath(cx, cy, rx, ry, rot, ptsSeed) {
+      const pts = [];
+      const n = 18;
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        const n1 = Math.sin(a * 2 + ptsSeed) * 0.12 + Math.cos(a * 3 - ptsSeed * 0.7) * 0.08;
+        const lx = Math.cos(a) * rx * (1 + n1);
+        const ly = Math.sin(a) * ry * (1 + n1 * 0.8);
+        const px = cx + lx * Math.cos(rot) - ly * Math.sin(rot);
+        const py = cy + lx * Math.sin(rot) + ly * Math.cos(rot);
+        pts.push([px, py]);
+      }
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p0 = pts[i];
+        const p1 = pts[(i + 1) % n];
+        const mx = (p0[0] + p1[0]) * 0.5;
+        const my = (p0[1] + p1[1]) * 0.5;
+        if (i === 0) ctx.moveTo(mx, my);
+        else ctx.quadraticCurveTo(p0[0], p0[1], mx, my);
+      }
+      const pLast = pts[0];
+      const pNext = pts[1];
+      ctx.quadraticCurveTo(pLast[0], pLast[1], (pLast[0] + pNext[0]) * 0.5, (pLast[1] + pNext[1]) * 0.5);
+      ctx.closePath();
+    }
+
+    let elapsed = 0;
+    let lastNow = performance.now();
+
+    function frame(now) {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
+      elapsed += dt * (reduceMotion ? 0.25 : 1);
+
+      smooth.x += (pointer.x - smooth.x) * 0.08;
+      smooth.y += (pointer.y - smooth.y) * 0.08;
+
+      for (let i = trail.length - 1; i >= 0; i--) {
+        trail[i].life -= dt * 0.17;
+        if (trail[i].life <= 0) trail.splice(i, 1);
+      }
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        ripples[i].radius += dt * 0.16;
+        ripples[i].alpha -= dt * 0.26;
+        if (ripples[i].alpha <= 0.01) ripples.splice(i, 1);
+      }
+
+      const minDim = Math.min(w, h);
+      const stones = stonesSpec.map((s) => ({
+        x: s.nx * w,
+        y: s.ny * h,
+        rx: minDim * s.rx * 1.45,
+        ry: minDim * s.ry * 1.45,
+        rot: s.rot,
+        seed: s.seed
+      }));
+
+      // Sunlit parchment sand gradient
+      const bg = ctx.createLinearGradient(0, 0, w, h);
+      bg.addColorStop(0, '#F3EDE2');
+      bg.addColorStop(0.55, '#ECE3D3');
+      bg.addColorStop(1, '#E0D5C2');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      // Gentle diagonal window sunlight wash following cursor subtly
+      const sunX = w * (0.28 + (smooth.x - 0.5) * 0.06);
+      const sunY = h * (0.22 + (smooth.y - 0.5) * 0.06);
+      const sun = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, Math.max(w, h) * 0.72);
+      sun.addColorStop(0, 'rgba(255, 252, 246, 0.58)');
+      sun.addColorStop(0.5, 'rgba(255, 248, 236, 0.18)');
+      sun.addColorStop(1, 'rgba(224, 213, 194, 0)');
+      ctx.fillStyle = sun;
+      ctx.fillRect(0, 0, w, h);
+
+      // Horizontal raked grooves curving around stones and cursor trail
+      const grooveCount = h > w ? 52 : 38;
+      const cols = w > h ? 76 : 48;
+      const influenceR = minDim * 0.11;
+
+      for (let row = 0; row < grooveCount; row++) {
+        const baseY = ((row + 0.5) / grooveCount) * h;
+
+        // Draw shadow edge + sunlit ridge edge for authentic physical groove depth
+        for (let pass = 0; pass < 2; pass++) {
+          ctx.beginPath();
+          for (let col = 0; col <= cols; col++) {
+            const x = (col / cols) * w;
+            let dy = Math.sin(x * 0.004 + elapsed * 0.25 + row * 0.22) * 1.6;
+
+            for (const st of stones) {
+              const dxS = x - st.x;
+              const dyS = baseY - st.y;
+              const nr = Math.hypot(dxS / (st.rx * 1.9), dyS / (st.ry * 2.15));
+              if (nr < 1.35) {
+                const push = Math.pow(Math.max(0, 1 - nr / 1.35), 2);
+                const sign = dyS >= 0 ? 1 : -1;
+                dy += sign * push * st.ry * 1.15;
+              }
+            }
+
+            for (const node of trail) {
+              const tx = node.nx * w;
+              const ty = node.ny * h;
+              const dxT = x - tx;
+              const dyT = baseY - ty;
+              const d = Math.hypot(dxT, dyT);
+              if (d < influenceR) {
+                const f = Math.exp(-(d * d) / (influenceR * influenceR * 0.38)) * node.life * node.strength;
+                const sign = dyT >= 0 ? 1 : -1;
+                dy += sign * f * 16 + Math.sin(d * 0.18) * f * 3.5;
+              }
+            }
+
+            for (const rp of ripples) {
+              const rx = rp.nx * w;
+              const ry = rp.ny * h;
+              const d = Math.hypot(x - rx, baseY - ry);
+              const targetR = rp.radius * Math.max(w, h);
+              const band = Math.exp(-Math.pow((d - targetR) / 48, 2));
+              dy += band * rp.alpha * 11 * Math.sin((d - targetR) * 0.12);
+            }
+
+            const py = baseY + dy + (pass === 0 ? -0.9 : 0.9);
+            if (col === 0) ctx.moveTo(x, py);
+            else ctx.lineTo(x, py);
+          }
+
+          ctx.lineWidth = pass === 0 ? 1.35 : 1.05;
+          ctx.strokeStyle = pass === 0
+            ? 'rgba(138, 123, 104, 0.28)'
+            : 'rgba(255, 252, 245, 0.56)';
+          ctx.stroke();
+        }
+      }
+
+      // Concentric sand rings around each stone
+      for (const st of stones) {
+        const rings = 4;
+        for (let r = 1; r <= rings; r++) {
+          const pad = r * Math.max(9, minDim * 0.015);
+          ctx.save();
+          ctx.translate(st.x, st.y);
+          ctx.rotate(st.rot);
+          ctx.beginPath();
+          ctx.ellipse(0, 0, st.rx + pad, st.ry + pad * 0.85, 0, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(184, 93, 59, ${(0.18 - r * 0.03).toFixed(3)})`;
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // Subtle tactile paper/sand grain overlay
+      if (grainPattern) {
+        ctx.fillStyle = grainPattern;
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      // Basalt stones with warm cast shadows
+      for (const st of stones) {
+        ctx.save();
+        stonePath(st.x + st.rx * 0.22, st.y + st.ry * 0.28, st.rx * 1.04, st.ry * 1.04, st.rot, st.seed);
+        ctx.fillStyle = 'rgba(54, 46, 38, 0.18)';
+        ctx.fill();
+
+        stonePath(st.x, st.y, st.rx, st.ry, st.rot, st.seed);
+        const sg = ctx.createLinearGradient(st.x - st.rx, st.y - st.ry, st.x + st.rx, st.y + st.ry);
+        sg.addColorStop(0, '#585047');
+        sg.addColorStop(0.5, '#3B352F');
+        sg.addColorStop(1, '#26221E');
+        ctx.fillStyle = sg;
+        ctx.fill();
+
+        // Warm rim catchlight
+        ctx.strokeStyle = 'rgba(253, 247, 236, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

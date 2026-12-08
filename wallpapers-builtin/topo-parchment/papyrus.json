@@ -1,0 +1,9 @@
+{
+  "id": "builtin-topo-parchment",
+  "name": "Cartographer's Relief",
+  "author": "Papyrus Studio",
+  "description": "Living sumi-and-copper topographic contour map that swells beneath your cursor and engraves your live location coordinates.",
+  "capabilities": ["cursor", "location"],
+  "entry": "index.html",
+  "thumbnail": "preview.svg"
+}

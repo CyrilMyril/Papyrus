@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Solstice Astrolabe</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #141210;
+      color: #F2ECE4;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="astro"></canvas>
+  <script>
+    const canvas = document.getElementById('astro');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let w = 0, h = 0, dpr = 1;
+    let pointer = { x: 0.5, y: 0.5 };
+    let smooth = { x: 0.5, y: 0.5 };
+    let timeState = null;
+    let locationState = null;
+
+    const stars = Array.from({ length: 84 }, (_, i) => ({
+      angle: ((i * 137.5) % 360) * (Math.PI / 180),
+      dist: 0.16 + ((i * 29) % 100) / 118,
+      r: 0.6 + (i % 4) * 0.35,
+      twinkle: i * 0.7
+    }));
+
+    function getMoonPhaseInfo(ts) {
+      // Synodic period from reference New Moon: 2000-01-06 18:14 UTC
+      const synodic = 29.53058867 * 86400000;
+      const ref = Date.UTC(2000, 0, 6, 18, 14, 0);
+      const age = (((ts - ref) % synodic) + synodic) % synodic;
+      const phase = age / synodic; // 0 = New, 0.5 = Full
+      let label = 'New Moon';
+      if (phase > 0.03 && phase < 0.22) label = 'Waxing Crescent';
+      else if (phase >= 0.22 && phase < 0.28) label = 'First Quarter';
+      else if (phase >= 0.28 && phase < 0.47) label = 'Waxing Gibbous';
+      else if (phase >= 0.47 && phase < 0.53) label = 'Full Moon';
+      else if (phase >= 0.53 && phase < 0.72) label = 'Waning Gibbous';
+      else if (phase >= 0.72 && phase < 0.78) label = 'Last Quarter';
+      else if (phase >= 0.78 && phase <= 0.97) label = 'Waning Crescent';
+      return { phase, label };
+    }
+
+    function resize() {
+      const api = window.papyrus;
+      dpr = api && typeof api.getEffectiveDpr === 'function'
+        ? api.getEffectiveDpr()
+        : Math.min(window.devicePixelRatio || 1, 2);
+      w = Math.max(1, window.innerWidth);
+      h = Math.max(1, window.innerHeight);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    window.addEventListener('resize', resize);
+    window.addEventListener('pointermove', (e) => {
+      pointer.x = e.clientX / Math.max(1, w);
+      pointer.y = e.clientY / Math.max(1, h);
+    });
+
+    if (window.papyrus) {
+      window.papyrus.onCursor((c) => {
+        pointer.x = c.normX;
+        pointer.y = c.normY;
+      });
+      window.papyrus.onTime((tm) => { timeState = tm; });
+      window.papyrus.onLocation((loc) => { locationState = loc; });
+      window.papyrus.onPerformance(() => resize());
+      timeState = window.papyrus.time || null;
+      locationState = window.papyrus.location || null;
+    }
+
+    resize();
+
+    function drawMoonDisc(cx, cy, r, phase) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = '#241F1B';
+      ctx.fill();
+      ctx.clip();
+
+      // Illuminated hemisphere
+      const waxing = phase <= 0.5;
+      const k = Math.cos(phase * Math.PI * 2);
+      ctx.fillStyle = '#F2ECE2';
+      ctx.beginPath();
+      if (waxing) {
+        ctx.arc(cx, cy, r, -Math.PI * 0.5, Math.PI * 0.5, false);
+        ctx.ellipse(cx, cy, Math.abs(k) * r, r, 0, Math.PI * 0.5, -Math.PI * 0.5, k >= 0);
+      } else {
+        ctx.arc(cx, cy, r, Math.PI * 0.5, -Math.PI * 0.5, false);
+        ctx.ellipse(cx, cy, Math.abs(k) * r, r, 0, -Math.PI * 0.5, Math.PI * 0.5, k >= 0);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(213, 167, 107, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    let elapsed = 0;
+    let lastNow = performance.now();
+
+    function frame(now) {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
+      elapsed += dt * (reduceMotion ? 0.25 : 1);
+
+      smooth.x += (pointer.x - smooth.x) * 0.065;
+      smooth.y += (pointer.y - smooth.y) * 0.065;
+      const px = (smooth.x - 0.5) * 2;
+      const py = (smooth.y - 0.5) * 2;
+
+      const fallbackDate = timeState ? null : new Date();
+      const ts = timeState && timeState.timestamp ? timeState.timestamp : Date.now();
+      const hr = timeState ? timeState.hour : fallbackDate.getHours();
+      const mn = timeState ? timeState.minute : fallbackDate.getMinutes();
+      const sc = timeState ? timeState.second : fallbackDate.getSeconds();
+      const hh = String(hr).padStart(2, '0');
+      const mm = String(mn).padStart(2, '0');
+
+      const minDim = Math.min(w, h);
+      const cx = w * 0.5 - px * 10;
+      const cy = h * 0.45 - py * 8;
+      const R = minDim * 0.30;
+
+      // Obsidian parchment backdrop
+      const bg = ctx.createRadialGradient(cx, cy, R * 0.1, cx, cy, Math.max(w, h) * 0.78);
+      bg.addColorStop(0, '#211B16');
+      bg.addColorStop(0.55, '#171411');
+      bg.addColorStop(1, '#110F0D');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      // Subtle starfield rotating smoothly
+      const starSpin = elapsed * 0.012;
+      const fieldSpan = Math.max(w, h) * 0.65;
+      for (const s of stars) {
+        const sx = w * 0.5 + Math.cos(s.angle + starSpin) * s.dist * fieldSpan - px * 16 * s.dist;
+        const sy = h * 0.45 + Math.sin(s.angle + starSpin) * s.dist * fieldSpan - py * 12 * s.dist;
+        const tw = 0.28 + 0.52 * (0.5 + 0.5 * Math.sin(elapsed * 1.1 + s.twinkle));
+        ctx.beginPath();
+        ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(242, 236, 228, ${tw.toFixed(3)})`;
+        ctx.fill();
+      }
+
+      // Outer brass degree ring
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.beginPath();
+      ctx.arc(0, 0, R, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(213, 167, 107, 0.52)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // 72 degree ticks (every 5°) + 24 hour marks
+      for (let i = 0; i < 72; i++) {
+        const a = (i / 72) * Math.PI * 2;
+        const major = i % 3 === 0;
+        const r1 = R - (major ? 10 : 5);
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * r1, Math.sin(a) * r1);
+        ctx.lineTo(Math.cos(a) * R, Math.sin(a) * R);
+        ctx.strokeStyle = major ? 'rgba(213, 167, 107, 0.58)' : 'rgba(242, 236, 228, 0.16)';
+        ctx.lineWidth = major ? 1.3 : 0.8;
+        ctx.stroke();
+      }
+
+      // Inner reference ring
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 0.80, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(242, 236, 228, 0.16)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Latitude-tilted ecliptic ellipse
+      const latTilt = locationState && Number.isFinite(locationState.latitude)
+        ? (locationState.latitude / 90) * 0.42
+        : -0.26;
+      ctx.save();
+      ctx.rotate(latTilt + px * 0.04);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, R * 0.88, R * 0.42, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(213, 167, 107, 0.36)';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.restore();
+
+      // Solar day progress arc & terracotta sun bead (starts from bottom midnight clockwise)
+      const dayFrac = (hr * 3600 + mn * 60 + sc) / 86400;
+      const sunAngle = Math.PI * 0.5 + dayFrac * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 0.80, Math.PI * 0.5, sunAngle);
+      ctx.strokeStyle = 'rgba(220, 126, 88, 0.72)';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      const sunX = Math.cos(sunAngle) * R * 0.80;
+      const sunY = Math.sin(sunAngle) * R * 0.80;
+      const sunGlow = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, 20);
+      sunGlow.addColorStop(0, 'rgba(220, 126, 88, 0.65)');
+      sunGlow.addColorStop(1, 'rgba(220, 126, 88, 0)');
+      ctx.fillStyle = sunGlow;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 20, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#F6C098';
+      ctx.fill();
+
+      // Central astronomical crosshair & lunar phase disc
+      ctx.strokeStyle = 'rgba(213, 167, 107, 0.22)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(-R * 0.55, 0); ctx.lineTo(R * 0.55, 0);
+      ctx.moveTo(0, -R * 0.55); ctx.lineTo(0, R * 0.55);
+      ctx.stroke();
+
+      const moonInfo = getMoonPhaseInfo(ts);
+      drawMoonDisc(0, 0, Math.max(18, R * 0.22), moonInfo.phase);
+      ctx.restore();
+
+      // Engraved serif time + lunar & coordinate caption below astrolabe
+      const textY = cy + R + Math.max(42, minDim * 0.065);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#F2ECE4';
+      ctx.font = `400 ${Math.round(Math.max(28, minDim * 0.05))}px Georgia, "Times New Roman", serif`;
+      ctx.fillText(`${hh}:${mm}`, cx, textY);
+
+      const datePart = timeState && timeState.weekday && timeState.formattedDate
+        ? `${timeState.weekday.toUpperCase()} · ${timeState.formattedDate.toUpperCase()}`
+        : fallbackDate.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }).toUpperCase();
+      const locPart = locationState && locationState.city
+        ? ` · ${locationState.city.toUpperCase()}`
+        : '';
+
+      ctx.fillStyle = 'rgba(213, 167, 107, 0.78)';
+      ctx.font = `500 ${Math.round(Math.max(10, minDim * 0.013))}px "Cascadia Code", Consolas, monospace`;
+      ctx.fillText(`${datePart} · ${moonInfo.label.toUpperCase()}${locPart}`, cx, textY + Math.max(22, minDim * 0.03));
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chrono Linen</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#F2ECE2, #171411);
+      --ink: light-dark(#1F1B16, #F2ECE4);
+      --muted: light-dark(#74695D, #9E9285);
+      --track: light-dark(#DDD3C5, #2C2620);
+      --accent: light-dark(#B85D3B, #DC7E58);
+      --glow: light-dark(rgba(184, 93, 59, 0.14), rgba(220, 126, 88, 0.16));
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--ink);
+      display: grid;
+      place-items: center;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      user-select: none;
+    }
+    .ambient {
+      position: fixed;
+      inset: 0;
+      background: radial-gradient(circle 42vmax at var(--mx, 50%) var(--my, 45%), var(--glow), transparent 72%);
+      pointer-events: none;
+      transition: background-position 0.1s linear;
+    }
+    .dial-wrap {
+      position: relative;
+      width: min(46vmin, 420px);
+      aspect-ratio: 1;
+      display: grid;
+      place-items: center;
+      transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+      transition: transform 0.25s ease-out;
+    }
+    svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform: rotate(-90deg);
+    }
+    .track { fill: none; stroke: var(--track); stroke-width: 2; }
+    .progress { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
+    .readout {
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 20px;
+    }
+    .clock {
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: clamp(40px, 8vmin, 72px);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+    }
+    .date {
+      font-size: clamp(11px, 1.5vmin, 14px);
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .secs {
+      font-size: 12px;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.12em;
+    }
+  </style>
+</head>
+<body>
+  <div class="ambient" id="ambient"></div>
+  <div class="dial-wrap" id="dial">
+    <svg viewBox="0 0 240 240">
+      <circle class="track" cx="120" cy="120" r="106"></circle>
+      <circle class="progress" id="arc" cx="120" cy="120" r="106" stroke-dasharray="666.02" stroke-dashoffset="333"></circle>
+    </svg>
+    <div class="readout">
+      <div class="clock" id="clock">00:00</div>
+      <div class="date" id="date">MONDAY · DEC 7</div>
+      <div class="secs" id="secs">00</div>
+    </div>
+  </div>
+  <script>
+    const root = document.documentElement;
+    const clockEl = document.getElementById('clock');
+    const dateEl = document.getElementById('date');
+    const secsEl = document.getElementById('secs');
+    const arcEl = document.getElementById('arc');
+    const CIRC = 2 * Math.PI * 106;
+    arcEl.setAttribute('stroke-dasharray', CIRC.toFixed(2));
+
+    function updateTilt(nx, ny) {
+      root.style.setProperty('--mx', `${(nx * 100).toFixed(2)}%`);
+      root.style.setProperty('--my', `${(ny * 100).toFixed(2)}%`);
+      root.style.setProperty('--ry', `${((nx - 0.5) * 9).toFixed(2)}deg`);
+      root.style.setProperty('--rx', `${((0.5 - ny) * 9).toFixed(2)}deg`);
+    }
+
+    function renderTime(t) {
+      const d = t ? null : new Date();
+      const hh = String(t ? t.hour : d.getHours()).padStart(2, '0');
+      const mm = String(t ? t.minute : d.getMinutes()).padStart(2, '0');
+      const ss = String(t ? t.second : d.getSeconds()).padStart(2, '0');
+      clockEl.textContent = `${hh}:${mm}`;
+      secsEl.textContent = ss;
+      if (t && t.weekday && t.formattedDate) {
+        dateEl.textContent = `${t.weekday.toUpperCase()} · ${t.formattedDate.toUpperCase()}`;
+      } else {
+        dateEl.textContent = d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }).toUpperCase();
+      }
+      const totalSecs = (t ? t.hour : d.getHours()) * 3600 + (t ? t.minute : d.getMinutes()) * 60 + (t ? t.second : d.getSeconds());
+      const frac = Math.max(0.01, totalSecs / 86400);
+      arcEl.setAttribute('stroke-dashoffset', (CIRC * (1 - frac)).toFixed(2));
+    }
+
+    window.addEventListener('pointermove', (e) => {
+      updateTilt(e.clientX / Math.max(1, window.innerWidth), e.clientY / Math.max(1, window.innerHeight));
+    });
+
+    if (window.papyrus) {
+      window.papyrus.onCursor((c) => updateTilt(c.normX, c.normY));
+      window.papyrus.onTime((t) => renderTime(t));
+      renderTime(window.papyrus.time);
+    } else {
+      renderTime(null);
+      setInterval(() => renderTime(null), 1000);
+    }
+  </script>
+</body>
+</html>

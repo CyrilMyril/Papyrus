@@ -1,0 +1,9 @@
+{
+  "id": "builtin-celestial-astrolabe",
+  "name": "Solstice Astrolabe",
+  "author": "Papyrus Studio",
+  "description": "Engraved brass-and-ink astronomical dial displaying live solar progress, accurate lunar phase, constellations, and local coordinates.",
+  "capabilities": ["clock", "location", "cursor"],
+  "entry": "index.html",
+  "thumbnail": "preview.svg"
+}

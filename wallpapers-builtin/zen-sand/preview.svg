@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <defs>
+    <linearGradient id="sand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F2ECE0"/>
+      <stop offset="100%" stop-color="#E3D9C7"/>
+    </linearGradient>
+    <radialGradient id="sunwash" cx="28%" cy="22%" r="65%">
+      <stop offset="0%" stop-color="#FFFDF8" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#FFFDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="stone" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4A433B"/>
+      <stop offset="100%" stop-color="#2B2621"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#sand)"/>
+  <rect width="640" height="360" fill="url(#sunwash)"/>
+  <g fill="none" stroke="#B7AA96" stroke-width="1.4" opacity="0.65">
+    <path d="M0 44 Q 160 44, 240 44 T 640 44"/>
+    <path d="M0 64 Q 180 64, 290 61 T 640 64"/>
+    <path d="M0 84 Q 140 84, 200 72 C 250 62, 310 62, 355 76 T 640 84"/>
+    <path d="M0 104 Q 120 104, 175 94 C 225 84, 330 88, 390 104 T 640 104"/>
+    <path d="M0 244 Q 210 244, 380 238 C 440 236, 500 220, 560 238 T 640 244"/>
+    <path d="M0 264 Q 240 264, 410 264 T 640 264"/>
+    <path d="M0 284 Q 200 284, 420 286 T 640 284"/>
+    <path d="M0 304 Q 220 304, 430 304 T 640 304"/>
+  </g>
+  <g fill="none" stroke="#B85D3B" stroke-width="1.3" opacity="0.42">
+    <ellipse cx="235" cy="172" rx="76" ry="52"/>
+    <ellipse cx="235" cy="172" rx="94" ry="66"/>
+    <ellipse cx="456" cy="196" rx="52" ry="36"/>
+    <ellipse cx="456" cy="196" rx="68" ry="48"/>
+  </g>
+  <ellipse cx="244" cy="182" rx="44" ry="26" fill="#3B3229" opacity="0.16"/>
+  <path d="M196 172 C 194 146, 226 134, 254 142 C 278 148, 286 172, 272 188 C 254 202, 202 196, 196 172 Z" fill="url(#stone)"/>
+  <ellipse cx="462" cy="204" rx="28" ry="17" fill="#3B3229" opacity="0.16"/>
+  <path d="M432 196 C 432 178, 456 170, 474 178 C 488 186, 484 206, 466 212 C 446 216, 432 210, 432 196 Z" fill="url(#stone)"/>
+  <path d="M362 126 C 362 114, 378 110, 389 116 C 397 122, 394 134, 382 138 C 370 140, 362 135, 362 126 Z" fill="url(#stone)"/>
+</svg>

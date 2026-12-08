@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sunlit Reed Shadow</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #EFE7D8;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="wall"></canvas>
+  <script>
+    const canvas = document.getElementById('wall');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let w = 0, h = 0, dpr = 1;
+    let pointer = { x: 0.5, y: 0.5 };
+    let smooth = { x: 0.5, y: 0.5 };
+    let weatherState = { condition: 'clear', windKph: 8, cloudCover: 18 };
+    let timeState = { hour: new Date().getHours(), minute: new Date().getMinutes() };
+
+    // Pre-rendered handmade paper fiber grain
+    const fiberCanvas = document.createElement('canvas');
+    fiberCanvas.width = 128;
+    fiberCanvas.height = 128;
+    const fctx = fiberCanvas.getContext('2d');
+    const img = fctx.createImageData(128, 128);
+    let seed = 4242;
+    function rand() {
+      seed = (seed * 48271) % 2147483647;
+      return (seed - 1) / 2147483646;
+    }
+    for (let i = 0; i < img.data.length; i += 4) {
+      const r = rand();
+      img.data[i] = r > 0.5 ? 255 : 92;
+      img.data[i + 1] = r > 0.5 ? 250 : 78;
+      img.data[i + 2] = r > 0.5 ? 242 : 62;
+      img.data[i + 3] = r < 0.16 ? 10 : r > 0.86 ? 9 : 0;
+    }
+    fctx.putImageData(img, 0, 0);
+    let fiberPattern = null;
+
+    const stems = [
+      { bx: 0.14, len: 0.72, lean: 0.18, phase: 0.2, leaves: 6 },
+      { bx: 0.26, len: 0.82, lean: 0.22, phase: 1.5, leaves: 7 },
+      { bx: 0.39, len: 0.66, lean: 0.16, phase: 2.8, leaves: 5 },
+      { bx: 0.52, len: 0.78, lean: 0.24, phase: 4.1, leaves: 6 },
+      { bx: 0.66, len: 0.62, lean: 0.19, phase: 5.0, leaves: 5 }
+    ];
+
+    const windowDrops = Array.from({ length: 24 }, () => ({
+      x: 0.1 + Math.random() * 0.75,
+      y: Math.random(),
+      sp: 0.04 + Math.random() * 0.06,
+      len: 14 + Math.random() * 20
+    }));
+
+    function resize() {
+      const api = window.papyrus;
+      dpr = api && typeof api.getEffectiveDpr === 'function'
+        ? api.getEffectiveDpr()
+        : Math.min(window.devicePixelRatio || 1, 2);
+      w = Math.max(1, window.innerWidth);
+      h = Math.max(1, window.innerHeight);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      fiberPattern = ctx.createPattern(fiberCanvas, 'repeat');
+    }
+
+    window.addEventListener('resize', resize);
+    window.addEventListener('pointermove', (e) => {
+      pointer.x = e.clientX / Math.max(1, w);
+      pointer.y = e.clientY / Math.max(1, h);
+    });
+
+    if (window.papyrus) {
+      window.papyrus.onCursor((c) => {
+        pointer.x = c.normX;
+        pointer.y = c.normY;
+      });
+      window.papyrus.onWeather((wx) => {
+        if (!wx) return;
+        weatherState = {
+          condition: wx.condition || 'clear',
+          windKph: typeof wx.windKph === 'number' ? wx.windKph : 8,
+          cloudCover: typeof wx.cloudCover === 'number' ? wx.cloudCover : 18
+        };
+      });
+      window.papyrus.onTime((tm) => {
+        if (tm) timeState = { hour: tm.hour, minute: tm.minute };
+      });
+      window.papyrus.onPerformance(() => resize());
+      if (window.papyrus.weather) {
+        weatherState = {
+          condition: window.papyrus.weather.condition || 'clear',
+          windKph: window.papyrus.weather.windKph ?? 8,
+          cloudCover: window.papyrus.weather.cloudCover ?? 18
+        };
+      }
+      if (window.papyrus.time) {
+        timeState = { hour: window.papyrus.time.hour, minute: window.papyrus.time.minute };
+      }
+    } else {
+      setInterval(() => {
+        const d = new Date();
+        timeState = { hour: d.getHours(), minute: d.getMinutes() };
+      }, 10000);
+    }
+
+    resize();
+
+    function getLightTheme(hr) {
+      if (hr >= 5 && hr < 10) {
+        return {
+          bgTop: '#EFE8DB',
+          bgBot: '#E2D4C0',
+          sunColor: 'rgba(255, 250, 238, 0.72)',
+          shadowColor: 'rgba(54, 43, 33, ',
+          shiftX: -0.04,
+          isNight: false
+        };
+      }
+      if (hr >= 10 && hr < 16) {
+        return {
+          bgTop: '#F3ECE0',
+          bgBot: '#E5DAC8',
+          sunColor: 'rgba(255, 253, 248, 0.78)',
+          shadowColor: 'rgba(50, 42, 34, ',
+          shiftX: 0.02,
+          isNight: false
+        };
+      }
+      if (hr >= 16 && hr < 20) {
+        return {
+          bgTop: '#EAD8C3',
+          bgBot: '#D6B799',
+          sunColor: 'rgba(255, 224, 184, 0.72)',
+          shadowColor: 'rgba(52, 34, 24, ',
+          shiftX: 0.08,
+          isNight: false
+        };
+      }
+      return {
+        bgTop: '#161820',
+        bgBot: '#1E212B',
+        sunColor: 'rgba(196, 212, 236, 0.14)',
+        shadowColor: 'rgba(8, 9, 14, ',
+        shiftX: 0.03,
+        isNight: true
+      };
+    }
+
+    function drawReedLayer(offsetX, offsetY, alpha, theme, swayAmt, cursorNudge) {
+      ctx.save();
+      ctx.strokeStyle = `${theme.shadowColor}${alpha})`;
+      ctx.fillStyle = `${theme.shadowColor}${alpha})`;
+      ctx.lineCap = 'round';
+
+      const baseScale = Math.min(w, h);
+      for (const st of stems) {
+        const sx = st.bx * w + offsetX;
+        const sy = h * 1.03 + offsetY;
+        const distCursor = Math.abs(sx / Math.max(1, w) - smooth.x);
+        const brush = Math.max(0, 1 - distCursor * 3.2) * cursorNudge;
+        const sway = Math.sin(elapsed * (1.05 + st.phase * 0.12) + st.phase) * swayAmt + brush;
+
+        const tipX = sx + (st.lean + sway) * baseScale * 0.42;
+        const tipY = sy - st.len * h;
+        const cpX = sx + (st.lean * 0.4 + sway * 0.45) * baseScale * 0.36;
+        const cpY = sy - st.len * h * 0.54;
+
+        ctx.lineWidth = Math.max(2.2, baseScale * 0.0048);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(cpX, cpY, tipX, tipY);
+        ctx.stroke();
+
+        // Slender curved leaves along stem
+        for (let i = 1; i <= st.leaves; i++) {
+          const t = i / (st.leaves + 1);
+          const omt = 1 - t;
+          const lx = omt * omt * sx + 2 * omt * t * cpX + t * t * tipX;
+          const ly = omt * omt * sy + 2 * omt * t * cpY + t * t * tipY;
+          const side = i % 2 === 0 ? 1 : -1;
+          const leafLen = baseScale * (0.095 - t * 0.032);
+          const leafAngle = -Math.PI * 0.5 + side * (0.62 + sway * 0.45) + st.lean * 0.6;
+
+          const ex = lx + Math.cos(leafAngle) * leafLen;
+          const ey = ly + Math.sin(leafAngle) * leafLen;
+          const perpX = -Math.sin(leafAngle) * leafLen * 0.16;
+          const perpY = Math.cos(leafAngle) * leafLen * 0.16;
+
+          ctx.beginPath();
+          ctx.moveTo(lx, ly);
+          ctx.quadraticCurveTo((lx + ex) * 0.5 + perpX, (ly + ey) * 0.5 + perpY, ex, ey);
+          ctx.quadraticCurveTo((lx + ex) * 0.5 - perpX, (ly + ey) * 0.5 - perpY, lx, ly);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    let elapsed = 0;
+    let lastNow = performance.now();
+
+    function frame(now) {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
+      const motion = reduceMotion ? 0.25 : 1;
+      elapsed += dt * motion;
+
+      smooth.x += (pointer.x - smooth.x) * 0.07;
+      smooth.y += (pointer.y - smooth.y) * 0.07;
+
+      const hr = timeState.hour + timeState.minute / 60;
+      const theme = getLightTheme(hr);
+
+      // Textured plaster wall
+      const bg = ctx.createLinearGradient(0, 0, w, h);
+      bg.addColorStop(0, theme.bgTop);
+      bg.addColorStop(1, theme.bgBot);
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      // Cloud cover softens sunlight window contrast naturally
+      const cloudFactor = Math.max(0.28, 1 - (weatherState.cloudCover || 0) / 135);
+      const pxShift = (smooth.x - 0.5) * 0.04 + theme.shiftX;
+      const pyShift = (smooth.y - 0.5) * 0.03;
+
+      // Soft angled window light panes (4 panes)
+      ctx.save();
+      ctx.globalAlpha = cloudFactor;
+      const skew = 0.09 + theme.shiftX;
+      const panes = [
+        [0.10, 0.08, 0.34, 0.42],
+        [0.39, 0.06, 0.34, 0.42],
+        [0.06, 0.46, 0.34, 0.42],
+        [0.35, 0.44, 0.34, 0.42]
+      ];
+
+      for (const [px0, py0, pw, ph] of panes) {
+        const x0 = (px0 + pxShift) * w;
+        const y0 = (py0 + pyShift) * h;
+        const x1 = (px0 + pw + pxShift) * w;
+        const y1 = (py0 - 0.03 + pyShift) * h;
+        const x2 = (px0 + pw - skew + pxShift) * w;
+        const y2 = (py0 + ph - 0.03 + pyShift) * h;
+        const x3 = (px0 - skew + pxShift) * w;
+        const y3 = (py0 + ph + pyShift) * h;
+
+        const lg = ctx.createLinearGradient(x0, y0, x2, y2);
+        lg.addColorStop(0, theme.sunColor);
+        lg.addColorStop(1, theme.isNight ? 'rgba(196, 212, 236, 0.03)' : 'rgba(255, 245, 224, 0.14)');
+
+        // Soft outer feather pane + crisp inner pane (zero blur filter needed)
+        ctx.fillStyle = lg;
+        ctx.globalAlpha = cloudFactor * 0.35;
+        ctx.beginPath();
+        ctx.moveTo(x0 - 8, y0 - 8);
+        ctx.lineTo(x1 + 8, y1 - 8);
+        ctx.lineTo(x2 + 8, y2 + 8);
+        ctx.lineTo(x3 - 8, y3 + 8);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.globalAlpha = cloudFactor * 0.9;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.lineTo(x3, y3);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Botanical reed shadows in 3 soft penumbra layers
+      const windBoost = 0.03 + Math.min(0.14, (weatherState.windKph || 6) / 220);
+      const cursorNudge = (smooth.x - 0.5) * 0.18;
+      const baseStrength = (theme.isNight ? 0.34 : 0.14) * (0.65 + cloudFactor * 0.35);
+
+      drawReedLayer(6, 5, (baseStrength * 0.45).toFixed(3), theme, windBoost, cursorNudge);
+      drawReedLayer(-4, -3, (baseStrength * 0.45).toFixed(3), theme, windBoost, cursorNudge);
+      drawReedLayer(0, 0, baseStrength.toFixed(3), theme, windBoost, cursorNudge);
+
+      // Window raindrop shadow trails when raining
+      const cond = weatherState.condition;
+      if (cond === 'rain' || cond === 'drizzle' || cond === 'thunderstorm') {
+        ctx.strokeStyle = theme.isNight ? 'rgba(210, 224, 244, 0.18)' : 'rgba(64, 52, 42, 0.16)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        for (const d of windowDrops) {
+          d.y += d.sp * dt * motion;
+          if (d.y > 1.05) { d.y = -0.05; d.x = 0.08 + Math.random() * 0.78; }
+          const dx = d.x * w, dy = d.y * h;
+          ctx.moveTo(dx, dy);
+          ctx.lineTo(dx - 3, dy + d.len);
+        }
+        ctx.stroke();
+      }
+
+      // Subtle paper/plaster grain
+      if (fiberPattern) {
+        ctx.fillStyle = fiberPattern;
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

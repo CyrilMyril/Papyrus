@@ -1,0 +1,21 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# TypeScript incremental cache
+*.tsbuildinfo
+
+# Logs & local environment
+*.log
+.env
+.env.*
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.swp
+*.swo

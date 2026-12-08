@@ -1,0 +1,102 @@
+import type { AppSettings, ThemePreference } from '../types';
+import { escapeHtml } from '../utils';
+
+interface SettingsViewProps {
+  settings: AppSettings;
+  libraryDir: string;
+  onUpdateSettings: (next: AppSettings) => void;
+  onToggleStartup: (enabled: boolean) => void;
+  onChangeTheme: (theme: ThemePreference) => void;
+  onOpenLibraryFolder: () => void;
+}
+
+export function renderSettingsView(container: HTMLElement, props: SettingsViewProps): void {
+  const { settings } = props;
+  const sysIsDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const systemLabel = `System (Currently ${sysIsDark ? 'dark' : 'light'})`;
+
+  container.innerHTML = `
+    <div class="section-stack">
+      <section class="panel">
+        <h2 class="panel-title">Startup &amp; Tray Behavior</h2>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Run on Windows Startup</div>
+            <div class="setting-help">Launches Papyrus silently into the system tray when you sign in to Windows.</div>
+          </div>
+          <input type="checkbox" class="switch" id="set-startup" ${
+            settings.runOnStartup ? 'checked' : ''
+          } />
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Unload Manager UI when Closed (Minimize to Tray)</div>
+            <div class="setting-help">Destroys the manager WebView window on close so RAM stays near zero while wallpapers keep running.</div>
+          </div>
+          <input type="checkbox" class="switch" id="set-tray" ${
+            settings.minimizeToTray ? 'checked' : ''
+          } />
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel-title">Appearance</h2>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Color Theme</div>
+            <div class="setting-help">Warm Parchment light mode and Sumi Charcoal dark mode.</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Color theme">
+            <button type="button" data-theme="system" aria-pressed="${
+              settings.theme === 'system'
+            }">${systemLabel}</button>
+            <button type="button" data-theme="light" aria-pressed="${
+              settings.theme === 'light'
+            }">Light</button>
+            <button type="button" data-theme="dark" aria-pressed="${
+              settings.theme === 'dark'
+            }">Dark</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel-title">Storage &amp; About</h2>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Papyrus Data Directory</div>
+            <div class="setting-help"><code>${escapeHtml(props.libraryDir)}</code></div>
+          </div>
+          <button type="button" class="btn btn-sm" id="set-open-dir">Open Folder</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Papyrus v1.0.0</div>
+            <div class="setting-help">Built with Rust, Tauri v2, WebView2, and Open-Meteo keyless weather.</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  `;
+
+  container.querySelector<HTMLInputElement>('#set-startup')?.addEventListener('change', (e) => {
+    props.onToggleStartup((e.target as HTMLInputElement).checked);
+  });
+
+  container.querySelector<HTMLInputElement>('#set-tray')?.addEventListener('change', (e) => {
+    props.onUpdateSettings({
+      ...settings,
+      minimizeToTray: (e.target as HTMLInputElement).checked,
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      props.onChangeTheme(btn.dataset.theme as ThemePreference);
+    });
+  });
+
+  container.querySelector('#set-open-dir')?.addEventListener('click', props.onOpenLibraryFolder);
+}

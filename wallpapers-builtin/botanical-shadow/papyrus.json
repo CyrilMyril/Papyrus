@@ -1,0 +1,9 @@
+{
+  "id": "builtin-botanical-shadow",
+  "name": "Sunlit Reed Shadow",
+  "author": "Papyrus Studio",
+  "description": "Warm textured papyrus wall bathed in living window light and swaying reed shadows that shift with local time, sun angle, and weather.",
+  "capabilities": ["clock", "weather", "cursor"],
+  "entry": "index.html",
+  "thumbnail": "preview.svg"
+}

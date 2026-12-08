@@ -1,0 +1,9 @@
+{
+  "id": "builtin-horizon-sky",
+  "name": "Horizon Sky",
+  "author": "Papyrus Studio",
+  "description": "Living atmospheric sky that shifts with local weather, time of day, city location, and subtle cursor parallax.",
+  "capabilities": ["weather", "location", "clock", "cursor"],
+  "entry": "index.html",
+  "thumbnail": "preview.svg"
+}

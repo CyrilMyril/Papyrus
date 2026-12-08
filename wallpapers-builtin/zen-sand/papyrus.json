@@ -1,0 +1,9 @@
+{
+  "id": "builtin-zen-sand",
+  "name": "Karesansui Sand",
+  "author": "Papyrus Studio",
+  "description": "Sunlit parchment rock garden where your cursor rakes gentle grooves through fine sand that slowly settle back to stillness.",
+  "capabilities": ["cursor"],
+  "entry": "index.html",
+  "thumbnail": "preview.svg"
+}

@@ -1,0 +1,53 @@
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  --bg-canvas: light-dark(#F6F2EB, #151311);
+  --bg-sidebar: light-dark(#EFE9DF, #1A1714);
+  --bg-surface: light-dark(#FDFBF7, #1F1C18);
+  --bg-surface-hover: light-dark(#F7F2E9, #27231E);
+  --bg-subtle: light-dark(#E9E1D4, #2B251F);
+  --bg-pill: light-dark(#E5DDD0, #2D2721);
+
+  --text-primary: light-dark(#1F1B16, #F2ECE4);
+  --text-secondary: light-dark(#6C6257, #A89D90);
+  --text-muted: light-dark(#938779, #796F65);
+
+  --accent: light-dark(#B85D3B, #DC7E58);
+  --accent-hover: light-dark(#9F4E2F, #E68F6B);
+  --accent-soft: light-dark(rgba(184, 93, 59, 0.12), rgba(220, 126, 88, 0.16));
+  --accent-ink: light-dark(#FDFBF7, #171310);
+
+  --success: light-dark(#3E7A55, #61A87B);
+  --success-soft: light-dark(rgba(62, 122, 85, 0.12), rgba(97, 168, 123, 0.16));
+  --warning: light-dark(#B57726, #DDA14B);
+  --warning-soft: light-dark(rgba(181, 119, 38, 0.12), rgba(221, 161, 75, 0.16));
+  --danger: light-dark(#B23D37, #DF665F);
+  --danger-soft: light-dark(rgba(178, 61, 55, 0.12), rgba(223, 102, 95, 0.16));
+
+  --border: light-dark(rgba(31, 27, 22, 0.09), rgba(242, 236, 228, 0.10));
+  --border-strong: light-dark(rgba(31, 27, 22, 0.16), rgba(242, 236, 228, 0.18));
+
+  --shadow-sm: light-dark(0 2px 8px rgba(31, 27, 22, 0.05), 0 2px 10px rgba(0, 0, 0, 0.25));
+  --shadow-md: light-dark(0 10px 28px rgba(31, 27, 22, 0.08), 0 12px 32px rgba(0, 0, 0, 0.42));
+  --shadow-lg: light-dark(0 24px 64px rgba(31, 27, 22, 0.16), 0 24px 64px rgba(0, 0, 0, 0.62));
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-serif: Georgia, "Times New Roman", serif;
+  --font-mono: "Cascadia Code", Consolas, monospace;
+
+  accent-color: var(--accent);
+  scrollbar-color: light-dark(#C8BFB2, #443C34) transparent;
+}

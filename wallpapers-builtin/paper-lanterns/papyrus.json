@@ -1,0 +1,9 @@
+{
+  "id": "builtin-paper-lanterns",
+  "name": "Dusk Lanterns",
+  "author": "Papyrus Studio",
+  "description": "Warm glowing washi lanterns drifting across a twilight sky, swaying with local wind and weather. Click anywhere to release a lantern.",
+  "capabilities": ["cursor", "weather"],
+  "entry": "index.html",
+  "thumbnail": "preview.svg"
+}

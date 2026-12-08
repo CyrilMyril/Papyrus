@@ -1,0 +1,9 @@
+{
+  "id": "builtin-terracotta-waves",
+  "name": "Washi Strata",
+  "author": "Papyrus Studio",
+  "description": "Layered deckled handmade paper and terracotta clay horizons drifting in calm tactile parallax around your cursor.",
+  "capabilities": ["cursor"],
+  "entry": "index.html",
+  "thumbnail": "preview.svg"
+}

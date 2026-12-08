@@ -1,0 +1,9 @@
+{
+  "id": "builtin-chrono-linen",
+  "name": "Chrono Linen",
+  "author": "Papyrus Studio",
+  "description": "Minimalist editorial timepiece with a live solar day-progress arc and subtle cursor-tilted warm lighting.",
+  "capabilities": ["clock", "cursor"],
+  "entry": "index.html",
+  "thumbnail": "preview.svg"
+}

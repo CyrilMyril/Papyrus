@@ -1,0 +1,9 @@
+{
+  "id": "builtin-papyrus-ink",
+  "name": "Papyrus Ink",
+  "author": "Papyrus Studio",
+  "description": "Flowing ink ribbons and warm paper motes that drift gracefully around your cursor and ripple on click.",
+  "capabilities": ["cursor"],
+  "entry": "index.html",
+  "thumbnail": "preview.svg"
+}

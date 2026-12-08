@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Horizon Sky</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #14171F;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      color: #F6F1EA;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .hud {
+      position: fixed;
+      left: clamp(28px, 4vw, 64px);
+      bottom: clamp(44px, 6vh, 84px);
+      padding: 16px 22px;
+      border-radius: 18px;
+      background: rgba(20, 18, 16, 0.36);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      pointer-events: none;
+    }
+    .temp {
+      font-size: clamp(28px, 3vw, 40px);
+      font-weight: 500;
+      letter-spacing: -0.03em;
+      line-height: 1;
+    }
+    .meta {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .cond {
+      font-size: 14px;
+      font-weight: 500;
+      color: rgba(246, 241, 234, 0.94);
+    }
+    .loc {
+      font-size: 12px;
+      color: rgba(246, 241, 234, 0.68);
+      letter-spacing: 0.01em;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="sky"></canvas>
+  <div class="hud">
+    <div class="temp" id="hud-temp">--°</div>
+    <div class="meta">
+      <div class="cond" id="hud-cond">Clear Sky</div>
+      <div class="loc" id="hud-loc">Local Time · --:--</div>
+    </div>
+  </div>
+  <script>
+    const canvas = document.getElementById('sky');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const hudTemp = document.getElementById('hud-temp');
+    const hudCond = document.getElementById('hud-cond');
+    const hudLoc = document.getElementById('hud-loc');
+
+    let w = 0, h = 0, dpr = 1;
+    let cursor = { x: 0.5, y: 0.5 };
+    let smooth = { x: 0.5, y: 0.5 };
+    let weatherState = { condition: 'clear', tempC: 20, tempF: 68, unit: 'c', isDay: true, description: 'Clear Sky', cloudCover: 12 };
+    let locationState = { city: 'Local Sky', country: '' };
+    let timeState = { hour: new Date().getHours(), minute: new Date().getMinutes(), formattedTime: '--:--' };
+
+    const stars = Array.from({ length: 90 }, () => ({
+      x: Math.random(),
+      y: Math.random() * 0.68,
+      r: 0.6 + Math.random() * 1.4,
+      p: Math.random() * Math.PI * 2
+    }));
+
+    const drops = Array.from({ length: 130 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      len: 10 + Math.random() * 16,
+      sp: 0.008 + Math.random() * 0.012
+    }));
+
+    function resize() {
+      const api = window.papyrus;
+      dpr = api && typeof api.getEffectiveDpr === 'function' ? api.getEffectiveDpr() : Math.min(window.devicePixelRatio || 1, 2);
+      w = Math.max(1, window.innerWidth);
+      h = Math.max(1, window.innerHeight);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function updateHud() {
+      const u = weatherState.unit === 'f' ? 'F' : 'C';
+      const val = weatherState.unit === 'f' ? Math.round(weatherState.tempF) : Math.round(weatherState.tempC);
+      hudTemp.textContent = Number.isFinite(val) ? `${val}°${u}` : '--°';
+      hudCond.textContent = weatherState.description || 'Atmospheric Sky';
+      const place = locationState.city ? `${locationState.city}${locationState.country ? ', ' + locationState.country : ''}` : 'Local Sky';
+      hudLoc.textContent = `${place} · ${timeState.formattedTime}`;
+    }
+
+    function applyApiState() {
+      const api = window.papyrus;
+      if (!api) return;
+      if (api.weather) {
+        weatherState = {
+          condition: api.weather.condition || 'clear',
+          tempC: api.weather.temperatureC ?? 20,
+          tempF: api.weather.temperatureF ?? 68,
+          unit: api.weather.unit || 'c',
+          isDay: api.weather.isDay !== false,
+          description: api.weather.description || 'Clear Sky',
+          cloudCover: api.weather.cloudCover ?? 15
+        };
+      }
+      if (api.location) {
+        locationState = { city: api.location.city || 'Local Sky', country: api.location.country || '' };
+      }
+      if (api.time) {
+        timeState = api.time;
+      }
+      updateHud();
+    }
+
+    window.addEventListener('resize', resize);
+    window.addEventListener('pointermove', (e) => {
+      cursor.x = e.clientX / Math.max(1, w);
+      cursor.y = e.clientY / Math.max(1, h);
+    });
+
+    if (window.papyrus) {
+      window.papyrus.onCursor((c) => { cursor.x = c.normX; cursor.y = c.normY; });
+      window.papyrus.onWeather((wx) => {
+        weatherState = {
+          condition: wx.condition || 'clear',
+          tempC: wx.temperatureC ?? 20,
+          tempF: wx.temperatureF ?? 68,
+          unit: wx.unit || 'c',
+          isDay: wx.isDay !== false,
+          description: wx.description || 'Clear Sky',
+          cloudCover: wx.cloudCover ?? 15
+        };
+        updateHud();
+      });
+      window.papyrus.onLocation((loc) => {
+        locationState = { city: loc.city || 'Local Sky', country: loc.country || '' };
+        updateHud();
+      });
+      window.papyrus.onTime((tm) => {
+        timeState = tm;
+        updateHud();
+      });
+      window.papyrus.onPerformance(() => resize());
+      applyApiState();
+    } else {
+      const now = new Date();
+      timeState.formattedTime = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      updateHud();
+    }
+
+    resize();
+
+    function getPalette(hour, cond) {
+      const stormy = cond === 'thunderstorm' || cond === 'rain' || cond === 'drizzle';
+      if (hour >= 5 && hour < 8) {
+        return ['#24334C', '#786274', '#E59F78'];
+      }
+      if (hour >= 8 && hour < 17) {
+        return stormy ? ['#2F3C4A', '#566473', '#87939E'] : ['#2D5986', '#6997BA', '#DCE6E4'];
+      }
+      if (hour >= 17 && hour < 20) {
+        return stormy ? ['#272A38', '#4E4759', '#997A73'] : ['#23324D', '#6D5B6E', '#DF996F'];
+      }
+      return ['#0E121C', '#1A2232', '#2B3242'];
+    }
+
+    function drawHills(px, py) {
+      const layers = [
+        { y: 0.72, amp: 28, freq: 0.0022, col: 'rgba(26, 26, 33, 0.45)', mult: 10 },
+        { y: 0.79, amp: 20, freq: 0.0031, col: 'rgba(20, 19, 24, 0.72)', mult: 18 },
+        { y: 0.87, amp: 14, freq: 0.0042, col: 'rgba(14, 13, 16, 0.94)', mult: 28 }
+      ];
+      layers.forEach((l, idx) => {
+        ctx.beginPath();
+        const base = h * l.y + py * l.mult;
+        ctx.moveTo(0, h);
+        for (let x = 0; x <= w; x += 24) {
+          const offset = px * l.mult * 1.4;
+          const y = base + Math.sin((x + offset) * l.freq + idx * 1.7) * l.amp
+                         + Math.cos((x + offset) * l.freq * 0.55) * (l.amp * 0.5);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fillStyle = l.col;
+        ctx.fill();
+      });
+    }
+
+    function frame(now) {
+      const t = now * 0.001;
+      smooth.x += (cursor.x - smooth.x) * 0.06;
+      smooth.y += (cursor.y - smooth.y) * 0.06;
+      const px = (smooth.x - 0.5) * 2;
+      const py = (smooth.y - 0.5) * 2;
+
+      const hr = timeState.hour + timeState.minute / 60;
+      const [c0, c1, c2] = getPalette(hr, weatherState.condition);
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, c0);
+      grad.addColorStop(0.55, c1);
+      grad.addColorStop(1, c2);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      // Stars at night when clear/partly cloudy
+      if ((hr < 6 || hr >= 19.5) && weatherState.condition !== 'thunderstorm' && weatherState.condition !== 'fog') {
+        for (const s of stars) {
+          const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 1.4 + s.p));
+          ctx.beginPath();
+          ctx.arc(s.x * w - px * 6, s.y * h - py * 4, s.r, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(255, 248, 236, ${(tw * 0.65).toFixed(3)})`;
+          ctx.fill();
+        }
+      }
+
+      // Sun / Moon orb
+      const orbX = w * 0.68 - px * 14;
+      const orbY = h * (hr >= 6 && hr < 19 ? 0.36 : 0.28) - py * 10;
+      const orbGrad = ctx.createRadialGradient(orbX, orbY, 0, orbX, orbY, Math.min(w, h) * 0.28);
+      if (hr >= 6 && hr < 19.5) {
+        orbGrad.addColorStop(0, 'rgba(255, 241, 214, 0.85)');
+        orbGrad.addColorStop(0.35, 'rgba(241, 174, 122, 0.28)');
+        orbGrad.addColorStop(1, 'rgba(241, 174, 122, 0)');
+      } else {
+        orbGrad.addColorStop(0, 'rgba(235, 240, 250, 0.65)');
+        orbGrad.addColorStop(0.3, 'rgba(180, 198, 224, 0.16)');
+        orbGrad.addColorStop(1, 'rgba(180, 198, 224, 0)');
+      }
+      ctx.fillStyle = orbGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      // Soft mist / cloud veil
+      if (weatherState.condition === 'cloudy' || weatherState.condition === 'partly_cloudy' || weatherState.condition === 'fog') {
+        const alpha = weatherState.condition === 'fog' ? 0.22 : 0.11;
+        for (let i = 0; i < 4; i++) {
+          const cx = ((t * (12 + i * 3) + i * w * 0.35) % (w + 480)) - 240;
+          const cy = h * (0.24 + i * 0.12) - py * 8;
+          const cg = ctx.createRadialGradient(cx, cy, 10, cx, cy, 240);
+          cg.addColorStop(0, `rgba(245, 240, 234, ${alpha})`);
+          cg.addColorStop(1, 'rgba(245, 240, 234, 0)');
+          ctx.fillStyle = cg;
+          ctx.fillRect(cx - 240, cy - 240, 480, 480);
+        }
+      }
+
+      // Rain / Drizzle / Snow particles
+      if (weatherState.condition === 'rain' || weatherState.condition === 'drizzle' || weatherState.condition === 'thunderstorm') {
+        ctx.strokeStyle = 'rgba(220, 232, 244, 0.34)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        for (const d of drops) {
+          d.y += d.sp;
+          d.x -= d.sp * 0.14;
+          if (d.y > 1.05) { d.y = -0.05; d.x = Math.random(); }
+          if (d.x < -0.05) d.x = 1.05;
+          const dx = d.x * w, dy = d.y * h;
+          ctx.moveTo(dx, dy);
+          ctx.lineTo(dx - 3, dy + d.len);
+        }
+        ctx.stroke();
+      } else if (weatherState.condition === 'snow') {
+        ctx.fillStyle = 'rgba(248, 246, 242, 0.62)';
+        for (const d of drops) {
+          d.y += d.sp * 0.28;
+          if (d.y > 1.05) { d.y = -0.05; d.x = Math.random(); }
+          const dx = d.x * w + Math.sin(t * 1.5 + d.len) * 14;
+          const dy = d.y * h;
+          ctx.beginPath();
+          ctx.arc(dx, dy, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      drawHills(px, py);
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
