@@ -7,6 +7,7 @@ import { renderPerformanceView } from './components/performanceView';
 import { renderSensorsView } from './components/sensorsView';
 import { renderSettingsView } from './components/settingsView';
 import { renderSidebar } from './components/sidebar';
+import { renderTaskbarView, updateTaskbarStatusBadge } from './components/taskbarView';
 import { type LibraryFilterState, renderLibraryToolbar } from './components/toolbar';
 import { renderWallpaperGrid } from './components/wallpaperGrid';
 import type {
@@ -97,6 +98,10 @@ function renderTopbar(): void {
     displays: {
       title: 'Displays',
       sub: 'Multi-monitor layout and per-screen assignments',
+    },
+    taskbar: {
+      title: 'Taskbar',
+      sub: 'Backdrop transparency, floating dock layout, and multi-monitor Chrome styling',
     },
     performance: {
       title: 'Efficiency & Power Guard',
@@ -254,6 +259,30 @@ function renderActiveView(): void {
         monitors = await api.listMonitors();
         renderActiveView();
         showToast(`Detected ${monitors.length} display(s)`);
+      },
+    });
+    return;
+  }
+
+  if (activeView === 'taskbar') {
+    renderTaskbarView(viewEl, {
+      settings,
+      status: runtime.taskbarStatus,
+      onUpdateSettings: async (next) => {
+        settings = await api.updateSettings(next);
+        runtime = (await api.getBootstrapState()).runtime;
+        renderChrome();
+        renderActiveView();
+      },
+      onPreviewTaskbar: (tb) => {
+        api.previewTaskbar(tb).catch(() => {});
+      },
+      onResetDefaults: async () => {
+        settings = await api.resetTaskbarDefaults();
+        runtime = (await api.getBootstrapState()).runtime;
+        renderChrome();
+        renderActiveView();
+        showToast('Taskbar restored to Windows defaults');
       },
     });
     return;
@@ -459,6 +488,7 @@ async function setupEvents(): Promise<void> {
     renderChrome();
     if (activeView === 'library') renderGridOnly(false);
     else if (activeView === 'performance' || activeView === 'displays') renderActiveView();
+    else if (activeView === 'taskbar') updateTaskbarStatusBadge(viewEl, settings, runtime.taskbarStatus);
   });
 
   await listen<SensorSnapshot>('papyrus://sensors-updated', (ev) => {

@@ -1,0 +1,4 @@
+LIBRARY papyrus_taskbar_tap
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

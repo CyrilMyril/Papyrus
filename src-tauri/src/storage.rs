@@ -45,7 +45,9 @@ pub fn ensure_dirs(data_dir: &Path) -> io::Result<()> {
 pub fn load_settings(data_dir: &Path) -> AppSettings {
     let path = data_dir.join("settings.json");
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(parsed) = serde_json::from_str::<AppSettings>(&raw) {
+        if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&raw) {
+            parsed.taskbar.side_margin =
+                crate::models::normalize_side_margin_pct(parsed.taskbar.side_margin);
             return parsed;
         }
     }

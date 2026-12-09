@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
-use crate::models::{AppSettings, MonitorInfo, RuntimeStatus, SensorSnapshot, WallpaperItem};
+use crate::models::{
+    AppSettings, MonitorInfo, RuntimeStatus, SensorSnapshot, TaskbarStatus, WallpaperItem,
+};
 
 #[derive(Debug, Clone)]
 pub struct ActiveWindowEntry {
@@ -37,6 +39,10 @@ pub struct AppState {
     pub per_monitor_pause_reason: RwLock<Option<String>>,
     pub paused_monitors: RwLock<HashSet<String>>,
     pub on_battery: AtomicBool,
+    pub taskbar_primary_maximized: AtomicBool,
+    pub taskbar_secondary_maximized: AtomicBool,
+    pub taskbar_status: RwLock<TaskbarStatus>,
+    pub taskbar_resource_dir: RwLock<Option<PathBuf>>,
     pub desktop_mode: RwLock<String>,
     pub server_port: RwLock<u16>,
     pub session_token: String,
@@ -67,6 +73,10 @@ impl AppState {
             per_monitor_pause_reason: RwLock::new(None),
             paused_monitors: RwLock::new(HashSet::new()),
             on_battery: AtomicBool::new(false),
+            taskbar_primary_maximized: AtomicBool::new(false),
+            taskbar_secondary_maximized: AtomicBool::new(false),
+            taskbar_status: RwLock::new(TaskbarStatus::default()),
+            taskbar_resource_dir: RwLock::new(None),
             desktop_mode: RwLock::new("detecting".to_string()),
             server_port: RwLock::new(0),
             session_token,
@@ -124,6 +134,11 @@ impl AppState {
             .map(|d| d.clone())
             .unwrap_or_else(|_| "unknown".to_string());
         let on_battery = self.on_battery.load(Ordering::Relaxed);
+        let taskbar_status = self
+            .taskbar_status
+            .read()
+            .map(|t| t.clone())
+            .unwrap_or_default();
 
         let all_active_paused = total_active > 0 && paused_active == total_active;
         let paused = manual_paused || global_reason.is_some() || all_active_paused;
@@ -150,6 +165,7 @@ impl AppState {
             session_token: self.session_token.clone(),
             desktop_mode,
             on_battery,
+            taskbar_status,
         }
     }
 }

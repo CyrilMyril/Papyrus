@@ -7,6 +7,8 @@ import type {
   MonitorInfo,
   RuntimeStatus,
   SensorSnapshot,
+  TaskbarSettings,
+  TaskbarStatus,
   WallpaperItem,
   WallpaperSettings,
 } from './types';
@@ -68,6 +70,12 @@ export const api = {
 
   updateSettings: (settings: AppSettings) =>
     invoke<AppSettings>('update_settings', { settings }),
+
+  previewTaskbar: (taskbar: TaskbarSettings) =>
+    invoke<TaskbarStatus>('preview_taskbar', { taskbar }),
+
+  resetTaskbarDefaults: () =>
+    invoke<AppSettings>('reset_taskbar_defaults'),
 
   setStartup: (enabled: boolean) => invoke<boolean>('set_startup', { enabled }),
 

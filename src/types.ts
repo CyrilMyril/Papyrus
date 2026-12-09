@@ -13,6 +13,34 @@ export type DisplayMode = 'independent' | 'duplicate' | 'span';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
+export type TaskbarStyle = 'default' | 'solid' | 'acrylic' | 'blur' | 'transparent';
+
+export type TaskbarLayout = 'full_width' | 'split_dock' | 'compact_bar';
+
+export interface TaskbarSettings {
+  enabled: boolean;
+  style: TaskbarStyle;
+  layout: TaskbarLayout;
+  tintColor: string;
+  opacity: number;
+  cornerRadius: number;
+  bottomMargin: number;
+  sideMargin: number;
+  dockPadding: number;
+  showBorder: boolean;
+  applyToSecondary: boolean;
+  maximizedOverrideEnabled: boolean;
+  maximizedStyle: TaskbarStyle;
+  maximizedFullWidth: boolean;
+}
+
+export interface TaskbarStatus {
+  active: boolean;
+  connected: boolean;
+  trackedFrames: number;
+  message: string | null;
+}
+
 export interface WallpaperSettings {
   volume: number;
   muted: boolean;
@@ -108,6 +136,7 @@ export interface AppSettings {
   locationMode: 'auto' | 'manual';
   manualLocation: LocationData | null;
   weatherRefreshMinutes: number;
+  taskbar: TaskbarSettings;
 }
 
 export interface RuntimeStatus {
@@ -120,6 +149,7 @@ export interface RuntimeStatus {
   sessionToken: string;
   desktopMode: string;
   onBattery: boolean;
+  taskbarStatus: TaskbarStatus;
 }
 
 export interface BootstrapState {
@@ -134,6 +164,7 @@ export interface BootstrapState {
 export type ViewId =
   | 'library'
   | 'displays'
+  | 'taskbar'
   | 'performance'
   | 'sensors'
   | 'settings';

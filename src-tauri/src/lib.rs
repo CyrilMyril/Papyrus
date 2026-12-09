@@ -15,7 +15,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-use desktop::{mouse_hook, power_guard, win32_embed, WallpaperManager};
+use desktop::{mouse_hook, power_guard, taskbar, win32_embed, WallpaperManager};
 use state::AppState;
 
 fn generate_session_token() -> String {
@@ -29,6 +29,7 @@ pub fn shutdown_app(app: &AppHandle, state: &Arc<AppState>) {
     }
     logger::log("Shutting down Papyrus cleanly");
     state.notify_cursor_worker();
+    taskbar::restore_default(state);
     WallpaperManager::stop_all(app, state, false);
     if let Some(tray) = app.remove_tray_by_id("papyrus-tray") {
         drop(tray);
@@ -262,6 +263,8 @@ pub fn run() {
             commands::set_manual_pause,
             commands::list_monitors,
             commands::update_settings,
+            commands::preview_taskbar,
+            commands::reset_taskbar_defaults,
             commands::set_startup,
             commands::search_locations,
             commands::refresh_weather,
@@ -271,6 +274,9 @@ pub fn run() {
         ])
         .setup(move |app| {
             let res_dir = app.path().resource_dir().ok();
+            if let Ok(mut rd) = state_setup.taskbar_resource_dir.write() {
+                *rd = res_dir.clone();
+            }
             if let Ok(mut lib) = state_setup.wallpapers.write() {
                 storage::seed_builtin_wallpapers(&state_setup.data_dir, &mut lib, res_dir.as_deref());
             }
@@ -318,6 +324,21 @@ pub fn run() {
                     WallpaperManager::restore_from_settings(&app_c, &st_c);
                 })
                 .await;
+
+                let taskbar_enabled = st_restore
+                    .settings
+                    .read()
+                    .map(|s| s.taskbar.enabled)
+                    .unwrap_or(false);
+                if taskbar_enabled {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    let app_tb = handle_restore.clone();
+                    let st_tb = Arc::clone(&st_restore);
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        taskbar::sync_taskbar(&app_tb, &st_tb, None);
+                    })
+                    .await;
+                }
             });
 
             let launched_minimized = std::env::args().any(|a| a == "--minimized");

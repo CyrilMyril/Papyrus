@@ -1,5 +1,6 @@
 pub mod mouse_hook;
 pub mod power_guard;
+pub mod taskbar;
 pub mod win32_embed;
 
 use std::collections::{HashMap, HashSet};
@@ -888,6 +889,22 @@ impl WallpaperManager {
                             }
                         })
                         .await;
+                    }
+                    let taskbar_enabled = state
+                        .settings
+                        .read()
+                        .map(|s| s.taskbar.enabled)
+                        .unwrap_or(false);
+                    if taskbar_enabled {
+                        let app_tb = app.clone();
+                        let st_tb = Arc::clone(&state);
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                taskbar::sync_taskbar(&app_tb, &st_tb, None);
+                            })
+                            .await;
+                        });
                     }
                 } else if has_active && Self::has_window_geometry_drift(&app, &state) {
                     let _guard = state.reconcile_lock.lock().await;

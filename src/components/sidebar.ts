@@ -21,6 +21,11 @@ const NAV_ITEMS: { id: ViewId; label: string; icon: string }[] = [
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
   },
   {
+    id: 'taskbar',
+    label: 'Taskbar',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="5" y="15" width="14" height="2.6" rx="1.2"/></svg>',
+  },
+  {
     id: 'performance',
     label: 'Efficiency',
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>',

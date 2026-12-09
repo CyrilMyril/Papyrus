@@ -14,6 +14,33 @@ struct PowerGuardSnapshot {
     covered_monitors: HashSet<String>,
     global_cover_reason: Option<String>,
     cover_reason: Option<String>,
+    primary_maximized: bool,
+    secondary_maximized: bool,
+}
+
+/// Evaluates whether any zoomed (maximized) window covers the primary or any secondary monitor.
+pub fn evaluate_maximized_monitors(
+    windows: &[((i32, i32, i32, i32), bool)],
+    monitors: &[MonitorInfo],
+) -> (bool, bool) {
+    let mut primary_max = false;
+    let mut secondary_max = false;
+    for (rect, is_zoomed) in windows {
+        if !*is_zoomed {
+            continue;
+        }
+        for m in monitors {
+            let (covers_full, overlaps_mostly) = window_covers_monitor(*rect, m);
+            if covers_full || overlaps_mostly {
+                if m.is_primary {
+                    primary_max = true;
+                } else {
+                    secondary_max = true;
+                }
+            }
+        }
+    }
+    (primary_max, secondary_max)
 }
 
 /// Checks whether a window rect `(left, top, right, bottom)` covers a monitor fullscreen
@@ -85,34 +112,22 @@ pub fn evaluate_monitor_coverage(
 }
 
 #[cfg(windows)]
-fn inspect_windows_environment(
-    monitors: &[MonitorInfo],
-    pause_on_fullscreen: bool,
-    pause_on_maximized: bool,
-    pause_on_lock: bool,
-    pause_per_monitor: bool,
-) -> PowerGuardSnapshot {
+fn collect_top_level_windows(skip_own_pid: bool) -> Vec<((i32, i32, i32, i32), bool)> {
     use std::ffi::c_void;
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{
-        BOOL, ERROR_ACCESS_DENIED, GetLastError, HANDLE, HWND, LPARAM, RECT,
-    };
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Dwm::{
         DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
     };
-    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    use windows::Win32::System::StationsAndDesktops::{
-        CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_ACCESS_FLAGS, UOI_NAME,
-    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
-        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
-        SystemParametersInfoW, GWL_EXSTYLE, SPI_GETSCREENSAVERRUNNING, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        EnumWindows, FindWindowExW, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, GWL_EXSTYLE,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
 
     struct EnumWindowsCoverageState {
         own_pid: u32,
+        skip_own_pid: bool,
         windows: Vec<((i32, i32, i32, i32), bool)>,
     }
 
@@ -154,10 +169,12 @@ fn inspect_windows_environment(
             return true.into();
         }
 
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == st.own_pid {
-            return true.into();
+        if st.skip_own_pid {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == st.own_pid {
+                return true.into();
+            }
         }
 
         let is_shell = matches!(
@@ -225,6 +242,52 @@ fn inspect_windows_environment(
         true.into()
     }
 
+    let mut enum_state = EnumWindowsCoverageState {
+        own_pid: std::process::id(),
+        skip_own_pid,
+        windows: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_windows_coverage_cb),
+            LPARAM(&mut enum_state as *mut EnumWindowsCoverageState as isize),
+        );
+    }
+    enum_state.windows
+}
+
+pub fn detect_maximized_monitors(monitors: &[MonitorInfo]) -> (bool, bool) {
+    #[cfg(windows)]
+    {
+        let windows = collect_top_level_windows(false);
+        evaluate_maximized_monitors(&windows, monitors)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = monitors;
+        (false, false)
+    }
+}
+
+#[cfg(windows)]
+fn inspect_windows_environment(
+    monitors: &[MonitorInfo],
+    pause_on_fullscreen: bool,
+    pause_on_maximized: bool,
+    pause_on_lock: bool,
+    pause_per_monitor: bool,
+    check_taskbar_maximized: bool,
+) -> PowerGuardSnapshot {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError, HANDLE};
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows::Win32::System::StationsAndDesktops::{
+        CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_ACCESS_FLAGS, UOI_NAME,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, SystemParametersInfoW, SPI_GETSCREENSAVERRUNNING,
+    };
+
     let mut snap = PowerGuardSnapshot::default();
 
     unsafe {
@@ -282,27 +345,28 @@ fn inspect_windows_environment(
             };
             snap.locked_or_screensaver = ss_running != 0 || desktop_locked;
         }
+    }
 
-        if pause_on_fullscreen || pause_on_maximized {
-            let mut enum_state = EnumWindowsCoverageState {
-                own_pid: std::process::id(),
-                windows: Vec::new(),
-            };
-            let _ = EnumWindows(
-                Some(enum_windows_coverage_cb),
-                LPARAM(&mut enum_state as *mut EnumWindowsCoverageState as isize),
-            );
-            let (covered, global_reason, cover_reason) = evaluate_monitor_coverage(
-                &enum_state.windows,
-                monitors,
-                pause_on_fullscreen,
-                pause_on_maximized,
-                pause_per_monitor,
-            );
-            snap.covered_monitors = covered;
-            snap.global_cover_reason = global_reason;
-            snap.cover_reason = cover_reason;
-        }
+    if pause_on_fullscreen || pause_on_maximized {
+        let windows = collect_top_level_windows(true);
+        let (covered, global_reason, cover_reason) = evaluate_monitor_coverage(
+            &windows,
+            monitors,
+            pause_on_fullscreen,
+            pause_on_maximized,
+            pause_per_monitor,
+        );
+        snap.covered_monitors = covered;
+        snap.global_cover_reason = global_reason;
+        snap.cover_reason = cover_reason;
+    }
+
+    if check_taskbar_maximized {
+        // Include all normal top-level windows (including Papyrus main window) so maximizing any app adapts the taskbar
+        let all_windows = collect_top_level_windows(false);
+        let (p_max, s_max) = evaluate_maximized_monitors(&all_windows, monitors);
+        snap.primary_maximized = p_max;
+        snap.secondary_maximized = s_max;
     }
 
     snap
@@ -315,6 +379,7 @@ fn inspect_windows_environment(
     _pause_on_maximized: bool,
     _pause_on_lock: bool,
     _pause_per_monitor: bool,
+    _check_taskbar_maximized: bool,
 ) -> PowerGuardSnapshot {
     PowerGuardSnapshot::default()
 }
@@ -325,20 +390,13 @@ pub fn spawn_power_guard(app: AppHandle, state: Arc<AppState>) {
         let mut last_cover_reason: Option<String> = None;
         let mut last_monitors: HashSet<String> = HashSet::new();
         let mut last_battery = false;
+        let mut last_primary_max = false;
+        let mut last_secondary_max = false;
 
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
             if state.quitting.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
-            }
-
-            let has_active = state
-                .active_windows
-                .lock()
-                .map(|m| !m.is_empty())
-                .unwrap_or(false);
-            if !has_active {
-                continue;
             }
 
             let settings = state
@@ -346,6 +404,18 @@ pub fn spawn_power_guard(app: AppHandle, state: Arc<AppState>) {
                 .read()
                 .map(|s| s.clone())
                 .unwrap_or_default();
+            let has_active = state
+                .active_windows
+                .lock()
+                .map(|m| !m.is_empty())
+                .unwrap_or(false);
+            let watch_taskbar =
+                settings.taskbar.enabled && settings.taskbar.maximized_override_enabled;
+
+            if !has_active && !watch_taskbar {
+                continue;
+            }
+
             let monitors = state
                 .monitors
                 .read()
@@ -354,51 +424,81 @@ pub fn spawn_power_guard(app: AppHandle, state: Arc<AppState>) {
 
             let snap = inspect_windows_environment(
                 &monitors,
-                settings.pause_on_fullscreen,
-                settings.pause_on_maximized,
-                settings.pause_on_lock,
+                has_active && settings.pause_on_fullscreen,
+                has_active && settings.pause_on_maximized,
+                has_active && settings.pause_on_lock,
                 settings.pause_per_monitor,
+                watch_taskbar,
             );
 
-            let global_reason = if snap.locked_or_screensaver {
-                Some("Workstation locked".to_string())
-            } else if settings.pause_on_battery && snap.on_battery {
-                Some("Running on battery".to_string())
-            } else {
-                snap.global_cover_reason
-            };
+            if has_active {
+                let global_reason = if snap.locked_or_screensaver {
+                    Some("Workstation locked".to_string())
+                } else if settings.pause_on_battery && snap.on_battery {
+                    Some("Running on battery".to_string())
+                } else {
+                    snap.global_cover_reason
+                };
 
-            let changed = global_reason != last_global_reason
-                || snap.cover_reason != last_cover_reason
-                || snap.covered_monitors != last_monitors
-                || snap.on_battery != last_battery;
+                let changed = global_reason != last_global_reason
+                    || snap.cover_reason != last_cover_reason
+                    || snap.covered_monitors != last_monitors
+                    || snap.on_battery != last_battery;
 
-            if changed {
-                last_global_reason = global_reason.clone();
-                last_cover_reason = snap.cover_reason.clone();
-                last_monitors = snap.covered_monitors.clone();
-                last_battery = snap.on_battery;
+                if changed {
+                    last_global_reason = global_reason.clone();
+                    last_cover_reason = snap.cover_reason.clone();
+                    last_monitors = snap.covered_monitors.clone();
+                    last_battery = snap.on_battery;
 
-                logger::log(&format!(
-                    "PowerGuard state changed: global_reason={:?} cover_reason={:?} covered_monitors={:?} on_battery={}",
-                    global_reason, snap.cover_reason, snap.covered_monitors, snap.on_battery
-                ));
+                    logger::log(&format!(
+                        "PowerGuard state changed: global_reason={:?} cover_reason={:?} covered_monitors={:?} on_battery={}",
+                        global_reason, snap.cover_reason, snap.covered_monitors, snap.on_battery
+                    ));
 
-                state
-                    .on_battery
-                    .store(snap.on_battery, std::sync::atomic::Ordering::Relaxed);
-                if let Ok(mut gr) = state.global_pause_reason.write() {
-                    *gr = global_reason;
+                    state
+                        .on_battery
+                        .store(snap.on_battery, std::sync::atomic::Ordering::Relaxed);
+                    if let Ok(mut gr) = state.global_pause_reason.write() {
+                        *gr = global_reason;
+                    }
+                    if let Ok(mut cr) = state.per_monitor_pause_reason.write() {
+                        *cr = snap.cover_reason;
+                    }
+                    if let Ok(mut pm) = state.paused_monitors.write() {
+                        *pm = snap.covered_monitors;
+                    }
+
+                    WallpaperManager::sync_pause_states(&app, &state);
+                    let _ = app.emit("papyrus://runtime-status", state.runtime_status());
                 }
-                if let Ok(mut cr) = state.per_monitor_pause_reason.write() {
-                    *cr = snap.cover_reason;
-                }
-                if let Ok(mut pm) = state.paused_monitors.write() {
-                    *pm = snap.covered_monitors;
-                }
+            }
 
-                WallpaperManager::sync_pause_states(&app, &state);
-                let _ = app.emit("papyrus://runtime-status", state.runtime_status());
+            if snap.primary_maximized != last_primary_max
+                || snap.secondary_maximized != last_secondary_max
+            {
+                last_primary_max = snap.primary_maximized;
+                last_secondary_max = snap.secondary_maximized;
+                state.taskbar_primary_maximized.store(
+                    snap.primary_maximized,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                state.taskbar_secondary_maximized.store(
+                    snap.secondary_maximized,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                if watch_taskbar {
+                    logger::log(&format!(
+                        "Taskbar maximized state changed: primary={} secondary={}",
+                        snap.primary_maximized, snap.secondary_maximized
+                    ));
+                    let app_t = app.clone();
+                    let st_t = Arc::clone(&state);
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        crate::desktop::taskbar::sync_taskbar(&app_t, &st_t, None);
+                    })
+                    .await;
+                }
             }
         }
     });
@@ -493,5 +593,41 @@ mod tests {
         assert!(covered_on.contains("display2"));
         assert_eq!(global_on, None);
         assert_eq!(reason_on.as_deref(), Some("Maximized window active"));
+    }
+
+    #[test]
+    fn maximized_monitors_distinguishes_primary_and_secondary() {
+        let mons = test_monitors();
+        assert_eq!(evaluate_maximized_monitors(&[], &mons), (false, false));
+
+        // Non-zoomed window covering primary is ignored for maximized state
+        assert_eq!(
+            evaluate_maximized_monitors(&[((0, 0, 2560, 1400), false)], &mons),
+            (false, false)
+        );
+
+        // Zoomed on primary only
+        assert_eq!(
+            evaluate_maximized_monitors(&[((0, 0, 2560, 1392), true)], &mons),
+            (true, false)
+        );
+
+        // Zoomed on secondary only
+        assert_eq!(
+            evaluate_maximized_monitors(&[((2560, -233, 3640, 1639), true)], &mons),
+            (false, true)
+        );
+
+        // Zoomed on both
+        assert_eq!(
+            evaluate_maximized_monitors(
+                &[
+                    ((0, 0, 2560, 1392), true),
+                    ((2560, -233, 3640, 1639), true),
+                ],
+                &mons
+            ),
+            (true, true)
+        );
     }
 }

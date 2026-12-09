@@ -26,7 +26,8 @@
       "icons/icon.ico"
     ],
     "resources": [
-      "../wallpapers-builtin"
+      "../wallpapers-builtin",
+      "resources/papyrus_taskbar_tap.dll"
     ],
     "windows": {
       "nsis": {

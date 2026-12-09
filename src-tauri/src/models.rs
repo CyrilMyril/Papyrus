@@ -62,6 +62,99 @@ impl Default for ThemePreference {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarStyle {
+    Default,
+    Solid,
+    Acrylic,
+    Blur,
+    Transparent,
+}
+
+impl Default for TaskbarStyle {
+    fn default() -> Self {
+        Self::Acrylic
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarLayout {
+    FullWidth,
+    SplitDock,
+    CompactBar,
+}
+
+impl Default for TaskbarLayout {
+    fn default() -> Self {
+        Self::FullWidth
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskbarSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub style: TaskbarStyle,
+    #[serde(default)]
+    pub layout: TaskbarLayout,
+    #[serde(default = "default_taskbar_tint")]
+    pub tint_color: String,
+    #[serde(default = "default_taskbar_opacity")]
+    pub opacity: f32,
+    #[serde(default = "default_taskbar_radius")]
+    pub corner_radius: u32,
+    #[serde(default = "default_taskbar_bottom_margin")]
+    pub bottom_margin: u32,
+    #[serde(default = "default_taskbar_side_margin")]
+    pub side_margin: u32,
+    #[serde(default = "default_taskbar_dock_padding")]
+    pub dock_padding: u32,
+    #[serde(default = "default_true")]
+    pub show_border: bool,
+    #[serde(default = "default_true")]
+    pub apply_to_secondary: bool,
+    #[serde(default = "default_true")]
+    pub maximized_override_enabled: bool,
+    #[serde(default = "default_maximized_style")]
+    pub maximized_style: TaskbarStyle,
+    #[serde(default = "default_true")]
+    pub maximized_full_width: bool,
+}
+
+impl Default for TaskbarSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            style: TaskbarStyle::Acrylic,
+            layout: TaskbarLayout::FullWidth,
+            tint_color: default_taskbar_tint(),
+            opacity: default_taskbar_opacity(),
+            corner_radius: default_taskbar_radius(),
+            bottom_margin: default_taskbar_bottom_margin(),
+            side_margin: default_taskbar_side_margin(),
+            dock_padding: default_taskbar_dock_padding(),
+            show_border: true,
+            apply_to_secondary: true,
+            maximized_override_enabled: true,
+            maximized_style: TaskbarStyle::Solid,
+            maximized_full_width: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskbarStatus {
+    pub active: bool,
+    pub connected: bool,
+    pub tracked_frames: u32,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WallpaperSettings {
@@ -224,6 +317,8 @@ pub struct AppSettings {
     pub manual_location: Option<LocationData>,
     #[serde(default = "default_refresh_min")]
     pub weather_refresh_minutes: u32,
+    #[serde(default)]
+    pub taskbar: TaskbarSettings,
 }
 
 impl Default for AppSettings {
@@ -249,6 +344,7 @@ impl Default for AppSettings {
             location_mode: "auto".to_string(),
             manual_location: None,
             weather_refresh_minutes: 15,
+            taskbar: TaskbarSettings::default(),
         }
     }
 }
@@ -265,6 +361,8 @@ pub struct RuntimeStatus {
     pub session_token: String,
     pub desktop_mode: String,
     pub on_battery: bool,
+    #[serde(default)]
+    pub taskbar_status: TaskbarStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -347,6 +445,39 @@ fn default_refresh_min() -> u32 {
     15
 }
 
+fn default_taskbar_tint() -> String {
+    "#181614".to_string()
+}
+
+fn default_taskbar_opacity() -> f32 {
+    0.62
+}
+
+fn default_taskbar_radius() -> u32 {
+    12
+}
+
+fn default_taskbar_bottom_margin() -> u32 {
+    4
+}
+
+fn default_taskbar_side_margin() -> u32 {
+    25
+}
+
+/// Clamps Compact Bar compactness percentage into `0..=100`.
+pub fn normalize_side_margin_pct(raw: u32) -> u32 {
+    raw.min(100)
+}
+
+fn default_taskbar_dock_padding() -> u32 {
+    10
+}
+
+fn default_maximized_style() -> TaskbarStyle {
+    TaskbarStyle::Solid
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,5 +515,32 @@ mod tests {
         let out = serde_json::to_string(&custom).expect("serialize app settings");
         let back: AppSettings = serde_json::from_str(&out).expect("deserialize app settings");
         assert!(!back.hardware_acceleration);
+    }
+
+    #[test]
+    fn app_settings_taskbar_defaults_and_roundtrip() {
+        let legacy_json = r#"{"globalFpsCap":60}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy app settings");
+        assert!(!parsed.taskbar.enabled);
+        assert_eq!(parsed.taskbar.style, TaskbarStyle::Acrylic);
+        assert_eq!(parsed.taskbar.layout, TaskbarLayout::FullWidth);
+        assert_eq!(parsed.taskbar.tint_color, "#181614");
+        assert_eq!(parsed.taskbar.corner_radius, 12);
+
+        let mut custom = AppSettings::default();
+        assert_eq!(custom.taskbar.side_margin, 25);
+        assert_eq!(normalize_side_margin_pct(0), 0);
+        assert_eq!(normalize_side_margin_pct(65), 65);
+        assert_eq!(normalize_side_margin_pct(240), 100);
+        custom.taskbar.enabled = true;
+        custom.taskbar.layout = TaskbarLayout::SplitDock;
+        custom.taskbar.style = TaskbarStyle::Blur;
+        custom.taskbar.tint_color = "#0F172A".into();
+        custom.taskbar.opacity = 0.45;
+        custom.taskbar.corner_radius = 16;
+
+        let out = serde_json::to_string(&custom).expect("serialize taskbar settings");
+        let back: AppSettings = serde_json::from_str(&out).expect("deserialize taskbar settings");
+        assert_eq!(back.taskbar, custom.taskbar);
     }
 }
