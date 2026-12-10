@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": [
+      "../wallpapers-builtin",
+      "resources/papyrus_taskbar_tap.dll"
+    ]
+  }
+}

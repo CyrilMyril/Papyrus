@@ -204,11 +204,13 @@ async function mountWallpaper(targetId: string) {
   if (item.wallpaperType === 'video') {
     const v = document.createElement('video');
     v.className = 'host-media';
-    v.src = mediaUrl(activePort, activeToken, item.id);
+    v.muted = item.settings.muted;
+    v.defaultMuted = item.settings.muted;
     v.autoplay = true;
     v.loop = true;
     v.playsInline = true;
     v.preload = 'auto';
+    v.src = mediaUrl(activePort, activeToken, item.id);
     videoEl = v;
     stage.appendChild(v);
     applyVideoSettings(item.settings);

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
-use crate::desktop::{taskbar, win32_embed, WallpaperManager};
+#[cfg(windows)]
+use crate::desktop::taskbar;
+use crate::desktop::{platform, WallpaperManager};
 use crate::models::{
     AddBundleRequest, AddMediaRequest, AddWebUrlRequest, AppSettings, BootstrapState,
     LocationData, MonitorInfo, RuntimeStatus, SensorSnapshot, TaskbarSettings, TaskbarStatus,
@@ -26,7 +28,7 @@ pub fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> BootstrapState {
         .monitors
         .read()
         .map(|m| m.clone())
-        .unwrap_or_else(|_| win32_embed::enumerate_monitors());
+        .unwrap_or_else(|_| platform::enumerate_monitors());
     let sensors = state.sensors.read().map(|s| s.clone()).unwrap_or_default();
     let runtime = state.runtime_status();
 
@@ -286,7 +288,7 @@ pub fn set_manual_pause(
 
 #[tauri::command]
 pub fn list_monitors(state: State<'_, Arc<AppState>>) -> Vec<MonitorInfo> {
-    let mons = win32_embed::enumerate_monitors();
+    let mons = platform::enumerate_monitors();
     if let Ok(mut guard) = state.monitors.write() {
         *guard = mons.clone();
     }
@@ -324,12 +326,12 @@ pub async fn update_settings(
         guard.clone()
     };
 
-    if saved.display_mode != prev_mode || saved.hardware_acceleration != prev_hw_accel {
+    if saved.display_mode != prev_mode || (cfg!(windows) && saved.hardware_acceleration != prev_hw_accel) {
         let monitors = st
             .monitors
             .read()
             .map(|m| m.clone())
-            .unwrap_or_else(|_| win32_embed::enumerate_monitors());
+            .unwrap_or_else(|_| platform::enumerate_monitors());
         let app_c = app.clone();
         let st_c = Arc::clone(&st);
         let mode = saved.display_mode.clone();
@@ -341,6 +343,7 @@ pub async fn update_settings(
 
     WallpaperManager::push_state_to_all(&app, &st);
 
+    #[cfg(windows)]
     if saved.taskbar != prev_taskbar {
         let app_tb = app.clone();
         let st_tb = Arc::clone(&st);
@@ -349,6 +352,8 @@ pub async fn update_settings(
         })
         .await;
     }
+    #[cfg(not(windows))]
+    let _ = prev_taskbar;
 
     let weather_needs_refresh = saved.weather_unit != prev_unit
         || saved.location_mode != prev_loc_mode
@@ -473,6 +478,20 @@ pub fn open_wallpaper_folder(
             .spawn()
             .map_err(|e| format!("Failed opening Explorer: {e}"))?;
     }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("Failed opening Finder: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("Failed opening file manager: {e}"))?;
+    }
     Ok(())
 }
 
@@ -482,14 +501,27 @@ pub async fn preview_taskbar(
     state: State<'_, Arc<AppState>>,
     taskbar: TaskbarSettings,
 ) -> Result<TaskbarStatus, String> {
-    let st = state.inner().clone();
-    let app_c = app.clone();
-    let status = tauri::async_runtime::spawn_blocking(move || {
-        crate::desktop::taskbar::sync_taskbar(&app_c, &st, Some(&taskbar))
-    })
-    .await
-    .map_err(|e| format!("Task join error: {e}"))?;
-    Ok(status)
+    #[cfg(windows)]
+    {
+        let st = state.inner().clone();
+        let app_c = app.clone();
+        let status = tauri::async_runtime::spawn_blocking(move || {
+            taskbar::sync_taskbar(&app_c, &st, Some(&taskbar))
+        })
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?;
+        Ok(status)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state, taskbar);
+        Ok(TaskbarStatus {
+            active: false,
+            connected: false,
+            tracked_frames: 0,
+            message: Some("Taskbar customization is supported only on Windows.".to_string()),
+        })
+    }
 }
 
 #[tauri::command]
@@ -507,12 +539,15 @@ pub async fn reset_taskbar_defaults(
         guard.clone()
     };
 
-    let app_tb = app.clone();
-    let st_tb = Arc::clone(&st);
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        taskbar::sync_taskbar(&app_tb, &st_tb, None);
-    })
-    .await;
+    #[cfg(windows)]
+    {
+        let app_tb = app.clone();
+        let st_tb = Arc::clone(&st);
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            taskbar::sync_taskbar(&app_tb, &st_tb, None);
+        })
+        .await;
+    }
 
     let _ = app.emit("papyrus://runtime-status", st.runtime_status());
     Ok(saved)

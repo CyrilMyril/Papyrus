@@ -1,8 +1,6 @@
-use std::path::Path;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
-use crate::logger;
 use crate::models::{
     normalize_side_margin_pct, TaskbarLayout, TaskbarSettings, TaskbarStatus, TaskbarStyle,
 };
@@ -104,10 +102,12 @@ pub fn decode_ack_packet(bytes: &[u8]) -> Option<(u32, u32, u32, u32)> {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::logger;
     use std::ffi::c_void;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
+    use tauri::Emitter;
     use windows::core::{s, w, GUID, HRESULT, PCWSTR};
     use windows::Win32::Foundation::{GetLastError, ERROR_FILE_NOT_FOUND, HWND};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};

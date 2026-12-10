@@ -86,12 +86,87 @@ mod win_startup {
     }
 }
 
+pub fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+pub fn build_launch_agent_plist(exe_path: &str) -> String {
+    let escaped = xml_escape(exe_path);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>app.papyrus.wallpaper</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{escaped}</string>
+        <string>--minimized</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+#[cfg(target_os = "macos")]
+mod mac_startup {
+    use super::build_launch_agent_plist;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn plist_path() -> Option<PathBuf> {
+        dirs::home_dir().map(|h| {
+            h.join("Library")
+                .join("LaunchAgents")
+                .join("app.papyrus.wallpaper.plist")
+        })
+    }
+
+    pub fn is_enabled() -> bool {
+        plist_path().is_some_and(|p| p.is_file())
+    }
+
+    pub fn set_enabled(enabled: bool) -> Result<(), String> {
+        let path = plist_path()
+            .ok_or_else(|| "Could not resolve home directory for LaunchAgents.".to_string())?;
+        if enabled {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed creating LaunchAgents directory: {e}"))?;
+            }
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Could not resolve executable path: {e}"))?;
+            let content = build_launch_agent_plist(&exe.to_string_lossy());
+            fs::write(&path, content)
+                .map_err(|e| format!("Failed writing LaunchAgent plist: {e}"))?;
+        } else if path.exists() {
+            fs::remove_file(&path)
+                .map_err(|e| format!("Failed removing LaunchAgent plist: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
 pub fn is_startup_enabled() -> bool {
     #[cfg(windows)]
     {
         win_startup::is_enabled()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_startup::is_enabled()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
     }
@@ -102,9 +177,32 @@ pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
     {
         win_startup::set_enabled(enabled)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_startup::set_enabled(enabled)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = enabled;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_valid_launch_agent_plist_with_xml_escaping() {
+        let plist = build_launch_agent_plist(
+            "/Applications/Papyrus & Friends/Papyrus.app/Contents/MacOS/Papyrus",
+        );
+        assert!(plist.contains("<string>app.papyrus.wallpaper</string>"));
+        assert!(plist.contains(
+            "<string>/Applications/Papyrus &amp; Friends/Papyrus.app/Contents/MacOS/Papyrus</string>"
+        ));
+        assert!(plist.contains("<string>--minimized</string>"));
+        assert!(plist.contains("<key>RunAtLoad</key>\n    <true/>"));
+        assert!(plist.contains("<key>ProcessType</key>\n    <string>Interactive</string>"));
     }
 }

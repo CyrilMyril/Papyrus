@@ -20,7 +20,7 @@ import type {
   ViewId,
   WallpaperItem,
 } from './types';
-import { applyColorScheme, runViewTransition, showToast } from './utils';
+import { applyColorScheme, IS_MACOS, runViewTransition, showToast } from './utils';
 
 const sidebarEl = document.getElementById('sidebar')!;
 const topbarEl = document.getElementById('topbar')!;
@@ -113,7 +113,9 @@ function renderTopbar(): void {
     },
     settings: {
       title: 'Settings',
-      sub: 'Windows startup, theme preference, and system tray lifecycle',
+      sub: IS_MACOS
+        ? 'Launch at login, theme preference, and menu bar lifecycle'
+        : 'Windows startup, theme preference, and system tray lifecycle',
     },
   };
 
@@ -146,7 +148,7 @@ function renderSidebarPanel(): void {
     activeView,
     runtime,
     onNavigate: (v) => {
-      activeView = v;
+      activeView = IS_MACOS && v === 'taskbar' ? 'library' : v;
       renderAll();
     },
     onTogglePause: toggleManualPause,
@@ -191,6 +193,9 @@ function renderGridOnly(animate = true): void {
 }
 
 function renderActiveView(): void {
+  if (IS_MACOS && activeView === 'taskbar') {
+    activeView = 'library';
+  }
   if (activeView === 'library') {
     viewEl.innerHTML = `<div id="lib-toolbar"></div><div id="lib-grid"></div>`;
     const toolbarHost = document.getElementById('lib-toolbar')!;
@@ -264,7 +269,7 @@ function renderActiveView(): void {
     return;
   }
 
-  if (activeView === 'taskbar') {
+  if (activeView === 'taskbar' && !IS_MACOS) {
     renderTaskbarView(viewEl, {
       settings,
       status: runtime.taskbarStatus,
@@ -336,7 +341,15 @@ function renderActiveView(): void {
         const actual = await api.setStartup(enabled);
         settings = { ...settings, runOnStartup: actual };
         renderActiveView();
-        showToast(actual ? 'Run on Windows startup enabled' : 'Run on Windows startup disabled');
+        showToast(
+          actual
+            ? IS_MACOS
+              ? 'Launch at login enabled'
+              : 'Run on Windows startup enabled'
+            : IS_MACOS
+            ? 'Launch at login disabled'
+            : 'Run on Windows startup disabled'
+        );
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
         renderActiveView();
@@ -488,7 +501,7 @@ async function setupEvents(): Promise<void> {
     renderChrome();
     if (activeView === 'library') renderGridOnly(false);
     else if (activeView === 'performance' || activeView === 'displays') renderActiveView();
-    else if (activeView === 'taskbar') updateTaskbarStatusBadge(viewEl, settings, runtime.taskbarStatus);
+    else if (activeView === 'taskbar' && !IS_MACOS) updateTaskbarStatusBadge(viewEl, settings, runtime.taskbarStatus);
   });
 
   await listen<SensorSnapshot>('papyrus://sensors-updated', (ev) => {

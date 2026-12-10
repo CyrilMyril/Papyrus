@@ -1,8 +1,8 @@
 {
   "name": "papyrus",
   "private": true,
-  "version": "1.0.0",
-  "description": "Minimalist, resource-efficient live wallpaper engine for Windows",
+  "version": "1.1.0",
+  "description": "Minimalist, resource-efficient live wallpaper engine for Windows and macOS",
   "license": "MIT",
   "type": "module",
   "scripts": {

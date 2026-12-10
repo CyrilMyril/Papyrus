@@ -1,6 +1,6 @@
 import { mediaUrl, thumbUrl } from '../api';
 import type { MonitorInfo, RuntimeStatus, WallpaperItem } from '../types';
-import { escapeHtml, formatCapLabel, formatTypeLabel } from '../utils';
+import { escapeHtml, formatCapLabel, formatTypeLabel, IS_MACOS } from '../utils';
 
 interface GridProps {
   items: WallpaperItem[];
@@ -167,7 +167,9 @@ export function renderWallpaperGrid(container: HTMLElement, props: GridProps): v
           <button type="button" class="popover-item" data-action="inspect">Configure &amp; Details</button>
           ${
             item.wallpaperType !== 'web_url'
-              ? `<button type="button" class="popover-item" data-action="folder">Open in Explorer</button>`
+              ? `<button type="button" class="popover-item" data-action="folder">${
+                  IS_MACOS ? 'Reveal in Finder' : 'Open in Explorer'
+                }</button>`
               : ''
           }
           ${

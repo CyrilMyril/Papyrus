@@ -120,6 +120,15 @@ pub fn find_builtin_source_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("wallpapers-builtin"));
             candidates.push(dir.join("resources").join("wallpapers-builtin"));
+            if let Some(contents_dir) = dir.parent() {
+                candidates.push(contents_dir.join("Resources").join("wallpapers-builtin"));
+                candidates.push(
+                    contents_dir
+                        .join("Resources")
+                        .join("_up_")
+                        .join("wallpapers-builtin"),
+                );
+            }
         }
     }
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("wallpapers-builtin"));

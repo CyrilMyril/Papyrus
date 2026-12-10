@@ -33,7 +33,7 @@ fn poll_cursor_state() -> Option<(i32, i32, u32)> {
 }
 
 #[cfg(windows)]
-fn is_desktop_focused_for_cursor() -> bool {
+fn is_desktop_focused_for_cursor(_px: i32, _py: i32) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
     unsafe {
         let fg = GetForegroundWindow();
@@ -53,13 +53,250 @@ fn is_desktop_focused_for_cursor() -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod mac_cursor {
+    use std::ffi::{c_void, CStr};
+    use std::os::raw::c_char;
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_CF_NUMBER_SINT64_TYPE: isize = 4;
+    const K_CF_NUMBER_FLOAT64_TYPE: isize = 6;
+    const K_CG_EVENT_SOURCE_STATE_COMBINED: u32 = 0;
+    const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_AND_EXCLUDE_DESKTOP: u32 = (1 << 0) | (1 << 4);
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+
+    struct CfOwned(*const c_void);
+    impl Drop for CfOwned {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    fn cf_str(s: &CStr) -> CfOwned {
+        let ptr = unsafe {
+            CFStringCreateWithCString(std::ptr::null(), s.as_ptr(), K_CF_STRING_ENCODING_UTF8)
+        };
+        CfOwned(ptr)
+    }
+
+    fn cf_string_to_string(ptr: *const c_void) -> Option<String> {
+        if ptr.is_null() || unsafe { CFGetTypeID(ptr) != CFStringGetTypeID() } {
+            return None;
+        }
+        let mut buf = [0i8; 256];
+        let ok = unsafe {
+            CFStringGetCString(
+                ptr,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+            )
+        };
+        if !ok {
+            return None;
+        }
+        let cstr = unsafe { CStr::from_ptr(buf.as_ptr()) };
+        Some(cstr.to_string_lossy().into_owned())
+    }
+
+    fn cf_number_i64(ptr: *const c_void) -> Option<i64> {
+        if ptr.is_null() || unsafe { CFGetTypeID(ptr) != CFNumberGetTypeID() } {
+            return None;
+        }
+        let mut val: i64 = 0;
+        let ok = unsafe {
+            CFNumberGetValue(
+                ptr,
+                K_CF_NUMBER_SINT64_TYPE,
+                &mut val as *mut i64 as *mut c_void,
+            )
+        };
+        ok.then_some(val)
+    }
+
+    fn cf_number_f64(ptr: *const c_void) -> Option<f64> {
+        if ptr.is_null() || unsafe { CFGetTypeID(ptr) != CFNumberGetTypeID() } {
+            return None;
+        }
+        let mut val: f64 = 0.0;
+        let ok = unsafe {
+            CFNumberGetValue(
+                ptr,
+                K_CF_NUMBER_FLOAT64_TYPE,
+                &mut val as *mut f64 as *mut c_void,
+            )
+        };
+        ok.then_some(val)
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *const c_void;
+        fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+        fn CGEventSourceButtonState(state_id: u32, button: u32) -> bool;
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
+        fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut CGRect) -> bool;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+        fn CFGetTypeID(cf: *const c_void) -> usize;
+        fn CFStringGetTypeID() -> usize;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFArrayGetCount(the_array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(the_array: *const c_void, idx: isize) -> *const c_void;
+        fn CFDictionaryGetValue(the_dict: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFStringGetCString(
+            the_string: *const c_void,
+            buffer: *mut c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> bool;
+        fn CFNumberGetValue(
+            number: *const c_void,
+            the_type: isize,
+            value_ptr: *mut c_void,
+        ) -> bool;
+    }
+
+    pub fn poll_cursor_state() -> Option<(i32, i32, u32)> {
+        let ev = CfOwned(unsafe { CGEventCreate(std::ptr::null()) });
+        if ev.0.is_null() {
+            return None;
+        }
+        let pt = unsafe { CGEventGetLocation(ev.0) };
+        let mut buttons = 0u32;
+        unsafe {
+            if CGEventSourceButtonState(K_CG_EVENT_SOURCE_STATE_COMBINED, 0) {
+                buttons |= 1;
+            }
+            if CGEventSourceButtonState(K_CG_EVENT_SOURCE_STATE_COMBINED, 1) {
+                buttons |= 2;
+            }
+            if CGEventSourceButtonState(K_CG_EVENT_SOURCE_STATE_COMBINED, 2) {
+                buttons |= 4;
+            }
+        }
+        Some((pt.x.round() as i32, pt.y.round() as i32, buttons))
+    }
+
+    pub fn is_desktop_focused_for_cursor(px: i32, py: i32) -> bool {
+        let list = CfOwned(unsafe {
+            CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_OPTION_ON_SCREEN_AND_EXCLUDE_DESKTOP, 0)
+        });
+        if list.0.is_null() {
+            return true;
+        }
+
+        let k_layer = cf_str(c"kCGWindowLayer");
+        let k_alpha = cf_str(c"kCGWindowAlpha");
+        let k_owner_pid = cf_str(c"kCGWindowOwnerPID");
+        let k_owner_name = cf_str(c"kCGWindowOwnerName");
+        let k_bounds = cf_str(c"kCGWindowBounds");
+
+        let own_pid = std::process::id() as i64;
+        let count = unsafe { CFArrayGetCount(list.0) };
+        let fx = px as f64;
+        let fy = py as f64;
+
+        for idx in 0..count {
+            let dict = unsafe { CFArrayGetValueAtIndex(list.0, idx) };
+            if dict.is_null() {
+                continue;
+            }
+            let layer = cf_number_i64(unsafe { CFDictionaryGetValue(dict, k_layer.0) }).unwrap_or(0);
+            if layer != 0 {
+                continue;
+            }
+            let alpha =
+                cf_number_f64(unsafe { CFDictionaryGetValue(dict, k_alpha.0) }).unwrap_or(1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let pid =
+                cf_number_i64(unsafe { CFDictionaryGetValue(dict, k_owner_pid.0) }).unwrap_or(0);
+            if pid == own_pid {
+                continue;
+            }
+            let owner =
+                cf_string_to_string(unsafe { CFDictionaryGetValue(dict, k_owner_name.0) })
+                    .unwrap_or_default();
+            if matches!(
+                owner.as_str(),
+                "Window Server"
+                    | "Dock"
+                    | "Control Center"
+                    | "Notification Center"
+                    | "Wallpaper"
+                    | "Spotlight"
+                    | "SystemUIServer"
+            ) {
+                continue;
+            }
+            let bounds_dict = unsafe { CFDictionaryGetValue(dict, k_bounds.0) };
+            if bounds_dict.is_null() {
+                continue;
+            }
+            let mut rc = CGRect::default();
+            if unsafe { CGRectMakeWithDictionaryRepresentation(bounds_dict, &mut rc) } {
+                if fx >= rc.origin.x
+                    && fx < rc.origin.x + rc.size.width
+                    && fy >= rc.origin.y
+                    && fy < rc.origin.y + rc.size.height
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn poll_cursor_state() -> Option<(i32, i32, u32)> {
+    mac_cursor::poll_cursor_state()
+}
+
+#[cfg(target_os = "macos")]
+fn is_desktop_focused_for_cursor(px: i32, py: i32) -> bool {
+    mac_cursor::is_desktop_focused_for_cursor(px, py)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn poll_cursor_state() -> Option<(i32, i32, u32)> {
     None
 }
 
-#[cfg(not(windows))]
-fn is_desktop_focused_for_cursor() -> bool {
+#[cfg(not(any(windows, target_os = "macos")))]
+fn is_desktop_focused_for_cursor(_px: i32, _py: i32) -> bool {
     true
 }
 
@@ -200,8 +437,8 @@ pub fn spawn_cursor_worker(app: AppHandle, state: Arc<AppState>) {
                 let interval = Duration::from_millis((1000 / max_fps as u64).max(16));
                 let tick_start = Instant::now();
 
-                if !only_desktop || is_desktop_focused_for_cursor() {
-                    if let Some((px, py, buttons)) = poll_cursor_state() {
+                if let Some((px, py, buttons)) = poll_cursor_state() {
+                    if !only_desktop || is_desktop_focused_for_cursor(px, py) {
                         for (label, fallback_rect, fallback_scale, _) in &active_targets {
                             let Some(win) = app.get_webview_window(label) else {
                                 continue;
@@ -221,8 +458,9 @@ pub fn spawn_cursor_worker(app: AppHandle, state: Arc<AppState>) {
                             #[cfg(not(windows))]
                             let (live_rect, live_scale) = (*fallback_rect, *fallback_scale);
 
+                            let coord_scale = crate::desktop::platform::cursor_coord_scale(live_scale);
                             let mapped =
-                                map_cursor_to_rect(px, py, buttons, live_rect, live_scale);
+                                map_cursor_to_rect(px, py, buttons, live_rect, coord_scale);
                             let key = (
                                 mapped.local_phys_x,
                                 mapped.local_phys_y,
@@ -326,5 +564,21 @@ mod tests {
         assert_eq!(outside.buttons, 0);
         assert_eq!(outside.local_phys_x, 2560);
         assert!((outside.norm_x - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn maps_macos_logical_point_cursor_without_double_scaling() {
+        // macOS CGEventGetLocation & CGDisplayBounds use logical points even on 2x Retina displays
+        let retina_center = map_cursor_to_rect(756, 491, 1, (0, 0, 1512, 982), 1.0);
+        assert!(retina_center.inside);
+        assert_eq!(retina_center.css_x, 756);
+        assert_eq!(retina_center.css_y, 491);
+        assert!((retina_center.norm_x - 0.5).abs() < 1e-6);
+        assert!((retina_center.norm_y - 0.5).abs() < 1e-6);
+        assert_eq!(retina_center.buttons, 1);
+
+        let other_display = map_cursor_to_rect(1700, 400, 1, (0, 0, 1512, 982), 1.0);
+        assert!(!other_display.inside);
+        assert_eq!(other_display.buttons, 0);
     }
 }

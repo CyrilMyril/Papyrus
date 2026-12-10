@@ -14,7 +14,9 @@ struct PowerGuardSnapshot {
     covered_monitors: HashSet<String>,
     global_cover_reason: Option<String>,
     cover_reason: Option<String>,
+    #[cfg(windows)]
     primary_maximized: bool,
+    #[cfg(windows)]
     secondary_maximized: bool,
 }
 
@@ -79,6 +81,85 @@ pub fn evaluate_monitor_coverage(
             let (covers_full, overlaps_mostly) = window_covers_monitor(*rect, m);
             let trig_full = pause_on_fullscreen && covers_full;
             let trig_max = pause_on_maximized && *is_zoomed && overlaps_mostly;
+
+            if trig_full || trig_max {
+                if trig_full {
+                    any_fullscreen = true;
+                } else {
+                    any_maximized = true;
+                }
+                covered_monitors.insert(m.id.clone());
+            }
+        }
+    }
+
+    let cover_reason_label = if any_fullscreen {
+        Some("Fullscreen app active".to_string())
+    } else if any_maximized {
+        Some("Maximized window active".to_string())
+    } else {
+        None
+    };
+
+    if !pause_per_monitor && !covered_monitors.is_empty() {
+        covered_monitors.clear();
+        return (
+            covered_monitors,
+            cover_reason_label.clone(),
+            cover_reason_label,
+        );
+    }
+
+    (covered_monitors, None, cover_reason_label)
+}
+
+/// Classifies whether a macOS window rect `(x, y, width, height)` covers a monitor
+/// as fullscreen or mostly overlapping (e.g., zoomed/maximized).
+pub fn classify_macos_window_coverage(
+    win_rect: (i32, i32, i32, i32),
+    m: &MonitorInfo,
+) -> (bool, bool) {
+    let wx1 = win_rect.0;
+    let wy1 = win_rect.1;
+    let wx2 = win_rect.0 + win_rect.2.max(0);
+    let wy2 = win_rect.1 + win_rect.3.max(0);
+
+    let ix1 = wx1.max(m.x);
+    let iy1 = wy1.max(m.y);
+    let ix2 = wx2.min(m.x + m.width);
+    let iy2 = wy2.min(m.y + m.height);
+
+    let area = ((ix2 - ix1).max(0) as i64) * ((iy2 - iy1).max(0) as i64);
+    let mon_area = (m.width.max(1) as i64) * (m.height.max(1) as i64);
+    let overlap_pct = (area * 100) / mon_area;
+
+    let covers_full = wx1 <= m.x + 4
+        && wx2 >= m.x + m.width - 4
+        && wy1 <= m.y + 44
+        && wy2 >= m.y + m.height - 4
+        && overlap_pct >= 93;
+    let overlaps_mostly = overlap_pct >= 80;
+    (covers_full, overlaps_mostly)
+}
+
+/// Evaluates all visible macOS top-level windows `(x, y, width, height)` against the monitor list.
+/// Returns `(covered_monitors, global_cover_reason, cover_reason_label)`.
+pub fn evaluate_macos_monitor_coverage(
+    windows: &[(i32, i32, i32, i32)],
+    monitors: &[MonitorInfo],
+    pause_on_fullscreen: bool,
+    pause_on_maximized: bool,
+    pause_per_monitor: bool,
+) -> (HashSet<String>, Option<String>, Option<String>) {
+    let mut covered_monitors = HashSet::new();
+    let mut any_fullscreen = false;
+    let mut any_maximized = false;
+
+    for win_rect in windows {
+        for m in monitors {
+            let (covers_full, overlaps_mostly) = classify_macos_window_coverage(*win_rect, m);
+            let trig_full = pause_on_fullscreen && covers_full;
+            let trig_max = pause_on_maximized && overlaps_mostly;
 
             if trig_full || trig_max {
                 if trig_full {
@@ -270,7 +351,7 @@ pub fn detect_maximized_monitors(monitors: &[MonitorInfo]) -> (bool, bool) {
 }
 
 #[cfg(windows)]
-fn inspect_windows_environment(
+fn inspect_environment(
     monitors: &[MonitorInfo],
     pause_on_fullscreen: bool,
     pause_on_maximized: bool,
@@ -372,8 +453,318 @@ fn inspect_windows_environment(
     snap
 }
 
-#[cfg(not(windows))]
-fn inspect_windows_environment(
+#[cfg(target_os = "macos")]
+mod mac_power {
+    use super::*;
+    use std::ffi::{c_void, CStr};
+    use std::os::raw::c_char;
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_CF_NUMBER_SINT64_TYPE: isize = 4;
+    const K_CF_NUMBER_FLOAT64_TYPE: isize = 6;
+    const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_AND_EXCLUDE_DESKTOP: u32 = (1 << 0) | (1 << 4);
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+
+    struct CfOwned(*const c_void);
+    impl Drop for CfOwned {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    fn cf_str(s: &CStr) -> CfOwned {
+        CfOwned(unsafe {
+            CFStringCreateWithCString(std::ptr::null(), s.as_ptr(), K_CF_STRING_ENCODING_UTF8)
+        })
+    }
+
+    fn cf_string_to_string(ptr: *const c_void) -> Option<String> {
+        if ptr.is_null() || unsafe { CFGetTypeID(ptr) != CFStringGetTypeID() } {
+            return None;
+        }
+        let mut buf = [0i8; 256];
+        let ok = unsafe {
+            CFStringGetCString(
+                ptr,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+            )
+        };
+        if !ok {
+            return None;
+        }
+        let cstr = unsafe { CStr::from_ptr(buf.as_ptr()) };
+        Some(cstr.to_string_lossy().into_owned())
+    }
+
+    fn cf_bool_or_nonzero(ptr: *const c_void) -> bool {
+        if ptr.is_null() {
+            return false;
+        }
+        unsafe {
+            let tid = CFGetTypeID(ptr);
+            if tid == CFBooleanGetTypeID() {
+                return CFBooleanGetValue(ptr);
+            }
+            if tid == CFNumberGetTypeID() {
+                let mut val: i64 = 0;
+                if CFNumberGetValue(
+                    ptr,
+                    K_CF_NUMBER_SINT64_TYPE,
+                    &mut val as *mut i64 as *mut c_void,
+                ) {
+                    return val != 0;
+                }
+            }
+        }
+        false
+    }
+
+    fn cf_number_i64(ptr: *const c_void) -> Option<i64> {
+        if ptr.is_null() || unsafe { CFGetTypeID(ptr) != CFNumberGetTypeID() } {
+            return None;
+        }
+        let mut val: i64 = 0;
+        let ok = unsafe {
+            CFNumberGetValue(
+                ptr,
+                K_CF_NUMBER_SINT64_TYPE,
+                &mut val as *mut i64 as *mut c_void,
+            )
+        };
+        ok.then_some(val)
+    }
+
+    fn cf_number_f64(ptr: *const c_void) -> Option<f64> {
+        if ptr.is_null() || unsafe { CFGetTypeID(ptr) != CFNumberGetTypeID() } {
+            return None;
+        }
+        let mut val: f64 = 0.0;
+        let ok = unsafe {
+            CFNumberGetValue(
+                ptr,
+                K_CF_NUMBER_FLOAT64_TYPE,
+                &mut val as *mut f64 as *mut c_void,
+            )
+        };
+        ok.then_some(val)
+    }
+
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOPSCopyPowerSourcesInfo() -> *const c_void;
+        fn IOPSGetProvidingPowerSourceType(snapshot: *const c_void) -> *const c_void;
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> *const c_void;
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
+        fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut CGRect) -> bool;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+        fn CFGetTypeID(cf: *const c_void) -> usize;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFBooleanGetValue(boolean: *const c_void) -> bool;
+        fn CFStringGetTypeID() -> usize;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFArrayGetCount(the_array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(the_array: *const c_void, idx: isize) -> *const c_void;
+        fn CFDictionaryGetValue(the_dict: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFStringGetCString(
+            the_string: *const c_void,
+            buffer: *mut c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> bool;
+        fn CFNumberGetValue(
+            number: *const c_void,
+            the_type: isize,
+            value_ptr: *mut c_void,
+        ) -> bool;
+    }
+
+    pub fn inspect_environment(
+        monitors: &[MonitorInfo],
+        pause_on_fullscreen: bool,
+        pause_on_maximized: bool,
+        pause_on_lock: bool,
+        pause_per_monitor: bool,
+    ) -> PowerGuardSnapshot {
+        let mut snap = PowerGuardSnapshot::default();
+
+        // Battery state via IOKit (IOPSGetProvidingPowerSourceType follows Get rule: do NOT release it)
+        let pwr_info = CfOwned(unsafe { IOPSCopyPowerSourcesInfo() });
+        if !pwr_info.0.is_null() {
+            let source_type_ptr = unsafe { IOPSGetProvidingPowerSourceType(pwr_info.0) };
+            if let Some(source_type) = cf_string_to_string(source_type_ptr) {
+                snap.on_battery = source_type == "Battery Power";
+            }
+        }
+
+        // Screen lock / screensaver detection
+        if pause_on_lock {
+            let session_dict = CfOwned(unsafe { CGSessionCopyCurrentDictionary() });
+            if !session_dict.0.is_null() {
+                let k_locked = cf_str(c"CGSSessionScreenIsLocked");
+                let k_ss = cf_str(c"CGSSessionScreenSaverIsRunning");
+                let locked =
+                    cf_bool_or_nonzero(unsafe { CFDictionaryGetValue(session_dict.0, k_locked.0) });
+                let ss =
+                    cf_bool_or_nonzero(unsafe { CFDictionaryGetValue(session_dict.0, k_ss.0) });
+                snap.locked_or_screensaver = locked || ss;
+            }
+        }
+
+        // On-screen window inspection for screensaver or fullscreen/maximized coverage
+        if pause_on_lock || pause_on_fullscreen || pause_on_maximized {
+            let mut candidate_rects = Vec::new();
+            let list = CfOwned(unsafe {
+                CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_OPTION_ON_SCREEN_AND_EXCLUDE_DESKTOP, 0)
+            });
+            if !list.0.is_null() {
+                let k_layer = cf_str(c"kCGWindowLayer");
+                let k_alpha = cf_str(c"kCGWindowAlpha");
+                let k_owner_pid = cf_str(c"kCGWindowOwnerPID");
+                let k_owner_name = cf_str(c"kCGWindowOwnerName");
+                let k_bounds = cf_str(c"kCGWindowBounds");
+
+                let own_pid = std::process::id() as i64;
+                let count = unsafe { CFArrayGetCount(list.0) };
+
+                for idx in 0..count {
+                    let dict = unsafe { CFArrayGetValueAtIndex(list.0, idx) };
+                    if dict.is_null() {
+                        continue;
+                    }
+                    let owner =
+                        cf_string_to_string(unsafe { CFDictionaryGetValue(dict, k_owner_name.0) })
+                            .unwrap_or_default();
+
+                    if pause_on_lock && owner == "ScreenSaverEngine" {
+                        snap.locked_or_screensaver = true;
+                        continue;
+                    }
+
+                    if !(pause_on_fullscreen || pause_on_maximized) {
+                        continue;
+                    }
+
+                    let layer =
+                        cf_number_i64(unsafe { CFDictionaryGetValue(dict, k_layer.0) }).unwrap_or(0);
+                    if layer != 0 {
+                        continue;
+                    }
+                    let alpha = cf_number_f64(unsafe { CFDictionaryGetValue(dict, k_alpha.0) })
+                        .unwrap_or(1.0);
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    let pid = cf_number_i64(unsafe { CFDictionaryGetValue(dict, k_owner_pid.0) })
+                        .unwrap_or(0);
+                    if pid == own_pid {
+                        continue;
+                    }
+                    if matches!(
+                        owner.as_str(),
+                        "Window Server"
+                            | "Dock"
+                            | "Control Center"
+                            | "Notification Center"
+                            | "Wallpaper"
+                            | "Spotlight"
+                            | "SystemUIServer"
+                            | "Finder"
+                    ) {
+                        continue;
+                    }
+
+                    let bounds_dict = unsafe { CFDictionaryGetValue(dict, k_bounds.0) };
+                    if bounds_dict.is_null() {
+                        continue;
+                    }
+                    let mut rc = CGRect::default();
+                    if !unsafe { CGRectMakeWithDictionaryRepresentation(bounds_dict, &mut rc) } {
+                        continue;
+                    }
+                    candidate_rects.push((
+                        rc.origin.x.round() as i32,
+                        rc.origin.y.round() as i32,
+                        rc.size.width.round() as i32,
+                        rc.size.height.round() as i32,
+                    ));
+                }
+            }
+
+            if pause_on_fullscreen || pause_on_maximized {
+                let (covered, global_reason, cover_reason) = evaluate_macos_monitor_coverage(
+                    &candidate_rects,
+                    monitors,
+                    pause_on_fullscreen,
+                    pause_on_maximized,
+                    pause_per_monitor,
+                );
+                snap.covered_monitors = covered;
+                snap.global_cover_reason = global_reason;
+                snap.cover_reason = cover_reason;
+            }
+        }
+
+        snap
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_environment(
+    monitors: &[MonitorInfo],
+    pause_on_fullscreen: bool,
+    pause_on_maximized: bool,
+    pause_on_lock: bool,
+    pause_per_monitor: bool,
+    _check_taskbar_maximized: bool,
+) -> PowerGuardSnapshot {
+    mac_power::inspect_environment(
+        monitors,
+        pause_on_fullscreen,
+        pause_on_maximized,
+        pause_on_lock,
+        pause_per_monitor,
+    )
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn inspect_environment(
     _monitors: &[MonitorInfo],
     _pause_on_fullscreen: bool,
     _pause_on_maximized: bool,
@@ -390,7 +781,9 @@ pub fn spawn_power_guard(app: AppHandle, state: Arc<AppState>) {
         let mut last_cover_reason: Option<String> = None;
         let mut last_monitors: HashSet<String> = HashSet::new();
         let mut last_battery = false;
+        #[cfg(windows)]
         let mut last_primary_max = false;
+        #[cfg(windows)]
         let mut last_secondary_max = false;
 
         loop {
@@ -409,8 +802,9 @@ pub fn spawn_power_guard(app: AppHandle, state: Arc<AppState>) {
                 .lock()
                 .map(|m| !m.is_empty())
                 .unwrap_or(false);
-            let watch_taskbar =
-                settings.taskbar.enabled && settings.taskbar.maximized_override_enabled;
+            let watch_taskbar = cfg!(windows)
+                && settings.taskbar.enabled
+                && settings.taskbar.maximized_override_enabled;
 
             if !has_active && !watch_taskbar {
                 continue;
@@ -422,7 +816,7 @@ pub fn spawn_power_guard(app: AppHandle, state: Arc<AppState>) {
                 .map(|m| m.clone())
                 .unwrap_or_default();
 
-            let snap = inspect_windows_environment(
+            let snap = inspect_environment(
                 &monitors,
                 has_active && settings.pause_on_fullscreen,
                 has_active && settings.pause_on_maximized,
@@ -474,6 +868,7 @@ pub fn spawn_power_guard(app: AppHandle, state: Arc<AppState>) {
                 }
             }
 
+            #[cfg(windows)]
             if snap.primary_maximized != last_primary_max
                 || snap.secondary_maximized != last_secondary_max
             {
@@ -629,5 +1024,100 @@ mod tests {
             ),
             (true, true)
         );
+    }
+
+    fn sample_macos_monitor() -> MonitorInfo {
+        MonitorInfo {
+            id: "display_1".into(),
+            name: "Built-in Display".into(),
+            is_primary: true,
+            x: 0,
+            y: 0,
+            width: 1512,
+            height: 982,
+            scale_factor: 2.0,
+        }
+    }
+
+    #[test]
+    fn classifies_standard_notched_maximized_and_small_windows() {
+        let m = sample_macos_monitor();
+
+        // Standard fullscreen matching display bounds
+        assert_eq!(
+            classify_macos_window_coverage((0, 0, 1512, 982), &m),
+            (true, true)
+        );
+
+        // Notched MacBook fullscreen space starting below the 38px notch/menu bar
+        assert_eq!(
+            classify_macos_window_coverage((0, 38, 1512, 944), &m),
+            (true, true)
+        );
+
+        // Zoomed / maximized window covering >= 80% (e.g. 90% width, below menu bar, above Dock)
+        assert_eq!(
+            classify_macos_window_coverage((0, 25, 1450, 880), &m),
+            (false, true)
+        );
+
+        // Small floating window
+        assert_eq!(
+            classify_macos_window_coverage((200, 200, 600, 400), &m),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn macos_monitor_coverage_sets_cover_reason_and_respects_per_monitor_mode() {
+        let mons = vec![
+            sample_macos_monitor(),
+            MonitorInfo {
+                id: "display_2".into(),
+                name: "External Display 1".into(),
+                is_primary: false,
+                x: 1512,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale_factor: 1.0,
+            },
+        ];
+
+        // Fullscreen on external display only in per-monitor mode
+        let (covered, global, reason) = evaluate_macos_monitor_coverage(
+            &[(1512, 0, 1920, 1080)],
+            &mons,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(covered.len(), 1);
+        assert!(covered.contains("display_2"));
+        assert_eq!(global, None);
+        assert_eq!(reason.as_deref(), Some("Fullscreen app active"));
+
+        // Global pause mode (per-monitor = false) clears covered_monitors and populates global_reason
+        let (covered_g, global_g, reason_g) = evaluate_macos_monitor_coverage(
+            &[(0, 25, 1450, 880)],
+            &mons,
+            true,
+            true,
+            false,
+        );
+        assert!(covered_g.is_empty());
+        assert_eq!(global_g.as_deref(), Some("Maximized window active"));
+        assert_eq!(reason_g.as_deref(), Some("Maximized window active"));
+
+        // Fullscreen label takes priority over maximized when both exist across monitors
+        let (covered_both, _, reason_both) = evaluate_macos_monitor_coverage(
+            &[(0, 25, 1450, 880), (1512, 0, 1920, 1080)],
+            &mons,
+            true,
+            true,
+            true,
+        );
+        assert_eq!(covered_both.len(), 2);
+        assert_eq!(reason_both.as_deref(), Some("Fullscreen app active"));
     }
 }

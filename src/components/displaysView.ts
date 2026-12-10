@@ -1,5 +1,5 @@
 import type { AppSettings, DisplayMode, MonitorInfo, RuntimeStatus, WallpaperItem } from '../types';
-import { escapeHtml } from '../utils';
+import { escapeHtml, IS_MACOS } from '../utils';
 
 interface DisplaysViewProps {
   monitors: MonitorInfo[];
@@ -82,7 +82,7 @@ export function renderDisplaysView(container: HTMLElement, props: DisplaysViewPr
             <h2 class="panel-title">Monitor Arrangement</h2>
             <p class="panel-desc">Detected ${monitors.length} ${
     monitors.length === 1 ? 'display' : 'displays'
-  } · Windows host mode: <code>${escapeHtml(runtime.desktopMode)}</code></p>
+  } · ${IS_MACOS ? 'macOS' : 'Windows'} host mode: <code>${escapeHtml(runtime.desktopMode)}</code></p>
           </div>
           <button type="button" class="btn btn-sm" id="disp-refresh-btn">Detect Displays</button>
         </div>

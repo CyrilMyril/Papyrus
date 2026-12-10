@@ -1,5 +1,5 @@
 import type { AppSettings, RuntimeStatus } from '../types';
-import { escapeHtml } from '../utils';
+import { escapeHtml, IS_MACOS } from '../utils';
 
 interface PerformanceViewProps {
   settings: AppSettings;
@@ -132,6 +132,10 @@ export function renderPerformanceView(
           </div>
         </div>
 
+        ${
+          IS_MACOS
+            ? ''
+            : `
         <div class="setting-row">
           <div>
             <div class="setting-label">Hardware Acceleration (GPU)</div>
@@ -140,7 +144,8 @@ export function renderPerformanceView(
           <input type="checkbox" class="switch" id="perf-hw-accel" ${
             settings.hardwareAcceleration ? 'checked' : ''
           } />
-        </div>
+        </div>`
+        }
 
         <div class="setting-row">
           <div>

@@ -2521,11 +2521,12 @@ dependencies = [
 
 [[package]]
 name = "papyrus"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
  "mime_guess",
+ "objc2",
  "percent-encoding",
  "rand 0.8.8",
  "reqwest 0.12.28",

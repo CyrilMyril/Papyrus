@@ -1,4 +1,5 @@
 import type { RuntimeStatus, ViewId } from '../types';
+import { IS_MACOS } from '../utils';
 
 interface SidebarProps {
   activeView: ViewId;
@@ -66,7 +67,8 @@ export function renderSidebar(container: HTMLElement, props: SidebarProps): void
     </div>
 
     <nav class="nav-list" aria-label="Primary">
-      ${NAV_ITEMS.map(
+      ${NAV_ITEMS.filter((item) => !IS_MACOS || item.id !== 'taskbar')
+        .map(
         (item) => `
         <button
           type="button"
@@ -85,8 +87,8 @@ export function renderSidebar(container: HTMLElement, props: SidebarProps): void
         <span class="${dotClass}"></span>
         <span class="sidebar-status-text">${statusLabel}</span>
       </div>
-      <div class="toolbar-row" style="gap:6px;">
-        <button type="button" class="btn btn-sm" id="sb-pause-btn" style="flex:1;" ${
+      <div class="sidebar-footer-actions">
+        <button type="button" class="btn btn-sm sidebar-pause-btn" id="sb-pause-btn" ${
           activeCount === 0 ? 'disabled' : ''
         }>
           ${props.runtime.manualPaused ? 'Resume' : 'Pause'}
@@ -97,7 +99,7 @@ export function renderSidebar(container: HTMLElement, props: SidebarProps): void
           Stop
         </button>
       </div>
-      <button type="button" class="btn btn-sm btn-ghost" id="sb-quit-btn" style="width:100%;">
+      <button type="button" class="btn btn-sm btn-ghost sidebar-quit-btn" id="sb-quit-btn">
         Quit Papyrus
       </button>
     </div>

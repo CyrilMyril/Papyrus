@@ -1,5 +1,5 @@
 import type { AppSettings, ThemePreference } from '../types';
-import { escapeHtml } from '../utils';
+import { escapeHtml, IS_MACOS } from '../utils';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -18,12 +18,18 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
   container.innerHTML = `
     <div class="section-stack">
       <section class="panel">
-        <h2 class="panel-title">Startup &amp; Tray Behavior</h2>
+        <h2 class="panel-title">Startup &amp; ${IS_MACOS ? 'Menu Bar' : 'Tray'} Behavior</h2>
 
         <div class="setting-row">
           <div>
-            <div class="setting-label">Run on Windows Startup</div>
-            <div class="setting-help">Launches Papyrus silently into the system tray when you sign in to Windows.</div>
+            <div class="setting-label">${
+              IS_MACOS ? 'Launch at Login' : 'Run on Windows Startup'
+            }</div>
+            <div class="setting-help">${
+              IS_MACOS
+                ? 'Launches Papyrus silently into the menu bar when you sign in to macOS.'
+                : 'Launches Papyrus silently into the system tray when you sign in to Windows.'
+            }</div>
           </div>
           <input type="checkbox" class="switch" id="set-startup" ${
             settings.runOnStartup ? 'checked' : ''
@@ -32,7 +38,9 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
 
         <div class="setting-row">
           <div>
-            <div class="setting-label">Unload Manager UI when Closed (Minimize to Tray)</div>
+            <div class="setting-label">Unload Manager UI when Closed (${
+              IS_MACOS ? 'Keep in Menu Bar' : 'Minimize to Tray'
+            })</div>
             <div class="setting-help">Destroys the manager WebView window on close so RAM stays near zero while wallpapers keep running.</div>
           </div>
           <input type="checkbox" class="switch" id="set-tray" ${
@@ -73,8 +81,10 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-label">Papyrus v1.0.0</div>
-            <div class="setting-help">Built with Rust, Tauri v2, WebView2, and Open-Meteo keyless weather.</div>
+            <div class="setting-label">Papyrus v1.1.0</div>
+            <div class="setting-help">Built with Rust, Tauri v2, ${
+              IS_MACOS ? 'WKWebView' : 'WebView2'
+            }, and Open-Meteo keyless weather.</div>
           </div>
         </div>
       </section>

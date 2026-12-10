@@ -12,10 +12,14 @@ use rand::Rng;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::TrayIconBuilder;
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-use desktop::{mouse_hook, power_guard, taskbar, win32_embed, WallpaperManager};
+#[cfg(windows)]
+use desktop::taskbar;
+use desktop::{mouse_hook, platform, power_guard, WallpaperManager};
 use state::AppState;
 
 fn generate_session_token() -> String {
@@ -29,6 +33,7 @@ pub fn shutdown_app(app: &AppHandle, state: &Arc<AppState>) {
     }
     logger::log("Shutting down Papyrus cleanly");
     state.notify_cursor_worker();
+    #[cfg(windows)]
     taskbar::restore_default(state);
     WallpaperManager::stop_all(app, state, false);
     if let Some(tray) = app.remove_tray_by_id("papyrus-tray") {
@@ -38,6 +43,9 @@ pub fn shutdown_app(app: &AppHandle, state: &Arc<AppState>) {
 }
 
 pub fn open_or_focus_main_window(app: &AppHandle, state: &Arc<AppState>) {
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
@@ -74,6 +82,8 @@ pub fn open_or_focus_main_window(app: &AppHandle, state: &Arc<AppState>) {
                 if minimize_to_tray && !st_c.quitting.load(Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = win_c.hide();
+                    #[cfg(target_os = "macos")]
+                    let _ = app_c.set_activation_policy(tauri::ActivationPolicy::Accessory);
                     let _ = app_c.emit("papyrus://manager-visibility", false);
                 } else {
                     api.prevent_close();
@@ -120,7 +130,7 @@ fn setup_tray(app: &AppHandle, state: &Arc<AppState>) -> Result<(), String> {
     let mut builder = TrayIconBuilder::with_id("papyrus-tray")
         .tooltip("Papyrus Live Wallpapers")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(move |app, event| {
             let app_h = app.clone();
             let st_h = Arc::clone(&st_menu);
@@ -190,6 +200,7 @@ fn setup_tray(app: &AppHandle, state: &Arc<AppState>) -> Result<(), String> {
             }
         })
         .on_tray_icon_event(move |tray, event| {
+            #[cfg(not(target_os = "macos"))]
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -202,6 +213,8 @@ fn setup_tray(app: &AppHandle, state: &Arc<AppState>) -> Result<(), String> {
                     open_or_focus_main_window(&app_h, &st_h);
                 });
             }
+            #[cfg(target_os = "macos")]
+            let _ = (tray, event, &st_click);
         });
 
     if let Some(icon) = app.default_window_icon().cloned() {
@@ -213,7 +226,7 @@ fn setup_tray(app: &AppHandle, state: &Arc<AppState>) -> Result<(), String> {
 }
 
 pub fn run() {
-    win32_embed::ensure_dpi_awareness();
+    platform::ensure_dpi_awareness();
     let data_dir = storage::resolve_data_dir();
     let _ = storage::ensure_dirs(&data_dir);
     logger::init(&data_dir);
@@ -222,7 +235,7 @@ pub fn run() {
     settings.run_on_startup = startup::is_startup_enabled();
     let library = storage::load_library(&data_dir);
     let sensors = storage::load_sensors(&data_dir);
-    let monitors = win32_embed::enumerate_monitors();
+    let monitors = platform::enumerate_monitors();
     let token = generate_session_token();
 
     let state = Arc::new(AppState::new(
@@ -274,6 +287,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             let res_dir = app.path().resource_dir().ok();
+            #[cfg(windows)]
             if let Ok(mut rd) = state_setup.taskbar_resource_dir.write() {
                 *rd = res_dir.clone();
             }
@@ -325,24 +339,30 @@ pub fn run() {
                 })
                 .await;
 
-                let taskbar_enabled = st_restore
-                    .settings
-                    .read()
-                    .map(|s| s.taskbar.enabled)
-                    .unwrap_or(false);
-                if taskbar_enabled {
-                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-                    let app_tb = handle_restore.clone();
-                    let st_tb = Arc::clone(&st_restore);
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        taskbar::sync_taskbar(&app_tb, &st_tb, None);
-                    })
-                    .await;
+                #[cfg(windows)]
+                {
+                    let taskbar_enabled = st_restore
+                        .settings
+                        .read()
+                        .map(|s| s.taskbar.enabled)
+                        .unwrap_or(false);
+                    if taskbar_enabled {
+                        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                        let app_tb = handle_restore.clone();
+                        let st_tb = Arc::clone(&st_restore);
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            taskbar::sync_taskbar(&app_tb, &st_tb, None);
+                        })
+                        .await;
+                    }
                 }
             });
 
             let launched_minimized = std::env::args().any(|a| a == "--minimized");
-            if !launched_minimized {
+            if launched_minimized {
+                #[cfg(target_os = "macos")]
+                let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            } else {
                 open_or_focus_main_window(&handle, &state_setup);
             }
 
@@ -352,12 +372,24 @@ pub fn run() {
         .expect("error while building Papyrus");
 
     app.run(move |app_handle, event| {
-        if let RunEvent::ExitRequested { api, .. } = event {
-            if !state_run.quitting.load(Ordering::Relaxed) {
-                api.prevent_exit();
-            } else {
-                WallpaperManager::stop_all(app_handle, &state_run, false);
+        match event {
+            RunEvent::ExitRequested { api, .. } => {
+                if !state_run.quitting.load(Ordering::Relaxed) {
+                    api.prevent_exit();
+                } else {
+                    WallpaperManager::stop_all(app_handle, &state_run, false);
+                }
             }
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => {
+                if !has_visible_windows {
+                    open_or_focus_main_window(app_handle, &state_run);
+                }
+            }
+            _ => {}
         }
     });
 }

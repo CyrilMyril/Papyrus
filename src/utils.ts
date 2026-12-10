@@ -1,5 +1,8 @@
 import type { CapabilityTag, ThemePreference, WallpaperType } from './types';
 
+export const IS_MACOS =
+  typeof navigator !== 'undefined' && /Mac|Darwin/i.test(navigator.platform || navigator.userAgent);
+
 export function escapeHtml(str: string): string {
   return str
     .replace(/&/g, '&amp;')
