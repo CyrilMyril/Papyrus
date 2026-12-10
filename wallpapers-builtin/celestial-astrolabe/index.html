@@ -10,7 +10,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #141210;
+      background: #110F0D;
       color: #F2ECE4;
       user-select: none;
     }
@@ -40,6 +40,56 @@
       r: 0.6 + (i % 4) * 0.35,
       twinkle: i * 0.7
     }));
+
+    function createRadialSprite(size, sampler) {
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const g = c.getContext('2d');
+      const img = g.createImageData(size, size);
+      const data = img.data;
+      const half = size * 0.5;
+      for (let py = 0; py < size; py++) {
+        const dy = (py + 0.5 - half) / half;
+        for (let px = 0; px < size; px++) {
+          const dx = (px + 0.5 - half) / half;
+          const dist = Math.hypot(dx, dy);
+          const idx = (py * size + px) * 4;
+          if (dist >= 1) {
+            data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+            continue;
+          }
+          const [r, gr, b, a] = sampler(dist);
+          const qa = Math.max(0, Math.min(255, Math.round(a * 255 + (Math.random() - Math.random()) * 1.15)));
+          if (qa === 0) {
+            data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+            continue;
+          }
+          data[idx] = Math.max(0, Math.min(255, Math.round(r + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round(gr + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round(b + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 3] = qa;
+        }
+      }
+      g.putImageData(img, 0, 0);
+      return c;
+    }
+
+    // Large dithered obsidian radial wash sprite so dark grays composite with zero bands
+    const bgGlowSprite = createRadialSprite(640, (t) => {
+      if (t < 0.55) {
+        const k = t / 0.55;
+        return [33 - 10 * k, 27 - 7 * k, 22 - 5 * k, 1];
+      }
+      const k = (t - 0.55) / 0.45;
+      const ease = 1 - k * k * (3 - 2 * k);
+      return [23 - 6 * k, 20 - 5 * k, 17 - 4 * k, ease];
+    });
+
+    const sunGlowSprite = createRadialSprite(96, (t) => {
+      const f = Math.max(0, 1 - t);
+      return [220, 126, 88, 0.65 * f * f];
+    });
 
     function getMoonPhaseInfo(ts) {
       // Synodic period from reference New Moon: 2000-01-06 18:14 UTC
@@ -133,8 +183,9 @@
       lastNow = now;
       elapsed += dt * (reduceMotion ? 0.25 : 1);
 
-      smooth.x += (pointer.x - smooth.x) * 0.065;
-      smooth.y += (pointer.y - smooth.y) * 0.065;
+      const follow = 1 - Math.exp(-4.0 * dt);
+      smooth.x += (pointer.x - smooth.x) * follow;
+      smooth.y += (pointer.y - smooth.y) * follow;
       const px = (smooth.x - 0.5) * 2;
       const py = (smooth.y - 0.5) * 2;
 
@@ -151,13 +202,11 @@
       const cy = h * 0.45 - py * 8;
       const R = minDim * 0.30;
 
-      // Obsidian parchment backdrop
-      const bg = ctx.createRadialGradient(cx, cy, R * 0.1, cx, cy, Math.max(w, h) * 0.78);
-      bg.addColorStop(0, '#211B16');
-      bg.addColorStop(0.55, '#171411');
-      bg.addColorStop(1, '#110F0D');
-      ctx.fillStyle = bg;
+      // Dithered obsidian parchment backdrop
+      ctx.fillStyle = '#110F0D';
       ctx.fillRect(0, 0, w, h);
+      const bgR = Math.max(w, h) * 0.78;
+      ctx.drawImage(bgGlowSprite, cx - bgR, cy - bgR, bgR * 2, bgR * 2);
 
       // Subtle starfield rotating smoothly
       const starSpin = elapsed * 0.012;
@@ -225,13 +274,7 @@
 
       const sunX = Math.cos(sunAngle) * R * 0.80;
       const sunY = Math.sin(sunAngle) * R * 0.80;
-      const sunGlow = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, 20);
-      sunGlow.addColorStop(0, 'rgba(220, 126, 88, 0.65)');
-      sunGlow.addColorStop(1, 'rgba(220, 126, 88, 0)');
-      ctx.fillStyle = sunGlow;
-      ctx.beginPath();
-      ctx.arc(sunX, sunY, 20, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.drawImage(sunGlowSprite, sunX - 20, sunY - 20, 40, 40);
 
       ctx.beginPath();
       ctx.arc(sunX, sunY, 5.5, 0, Math.PI * 2);

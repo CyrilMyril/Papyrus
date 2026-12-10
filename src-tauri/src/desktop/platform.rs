@@ -216,3 +216,14 @@ pub fn cursor_coord_scale(scale: f64) -> f64 {
         }
     }
 }
+
+pub fn set_render_activity_active(active: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        macos_embed::set_render_activity_active(active);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = active;
+    }
+}

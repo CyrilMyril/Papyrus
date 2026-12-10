@@ -17,11 +17,12 @@ pub fn cg_rect_to_ns_rect(rect: (i32, i32, i32, i32), primary_height: f64) -> (f
 mod mac {
     use super::*;
     use crate::logger;
-    use objc2::runtime::AnyObject;
+    use objc2::rc::{autoreleasepool, Retained};
+    use objc2::runtime::{AnyClass, AnyObject};
     use objc2::{msg_send, Encode, Encoding};
     use std::ffi::c_void;
     use std::os::raw::c_int;
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Mutex};
 
     const K_CG_DESKTOP_WINDOW_LEVEL_KEY: i32 = 2;
 
@@ -79,8 +80,68 @@ mod mac {
     #[link(name = "AppKit", kind = "framework")]
     extern "C" {}
 
+    #[link(name = "Foundation", kind = "framework")]
+    extern "C" {}
+
     extern "C" {
         fn pthread_main_np() -> c_int;
+    }
+
+    static RENDER_ACTIVITY: Mutex<usize> = Mutex::new(0);
+    const NS_ACTIVITY_USER_INITIATED_ALLOWING_IDLE_SYSTEM_SLEEP: u64 = 0x00FF_FFFF;
+    const NS_ACTIVITY_LATENCY_CRITICAL: u64 = 0xFF00_0000_0000;
+
+    pub fn set_render_activity_active(active: bool) {
+        let Ok(mut guard) = RENDER_ACTIVITY.lock() else {
+            return;
+        };
+        if active && *guard == 0 {
+            autoreleasepool(|_| unsafe {
+                let Some(proc_cls) = AnyClass::get(c"NSProcessInfo") else {
+                    return;
+                };
+                let Some(str_cls) = AnyClass::get(c"NSString") else {
+                    return;
+                };
+                let info: Option<Retained<AnyObject>> = msg_send![proc_cls, processInfo];
+                let Some(info_ref) = info else {
+                    return;
+                };
+                let reason: Option<Retained<AnyObject>> = msg_send![
+                    str_cls,
+                    stringWithUTF8String: c"Papyrus live wallpaper rendering".as_ptr()
+                ];
+                let Some(reason_ref) = reason else {
+                    return;
+                };
+                let opts =
+                    NS_ACTIVITY_USER_INITIATED_ALLOWING_IDLE_SYSTEM_SLEEP | NS_ACTIVITY_LATENCY_CRITICAL;
+                let token: Option<Retained<AnyObject>> = msg_send![
+                    &*info_ref,
+                    beginActivityWithOptions: opts,
+                    reason: &*reason_ref
+                ];
+                if let Some(tok) = token {
+                    *guard = Retained::into_raw(tok) as usize;
+                    logger::log("Acquired macOS App Nap latency-critical render activity");
+                }
+            });
+        } else if !active && *guard != 0 {
+            let raw = *guard as *mut AnyObject;
+            *guard = 0;
+            autoreleasepool(|_| unsafe {
+                if let Some(tok) = Retained::from_raw(raw) {
+                    if let Some(proc_cls) = AnyClass::get(c"NSProcessInfo") {
+                        let info: Option<Retained<AnyObject>> = msg_send![proc_cls, processInfo];
+                        if let Some(info_ref) = info {
+                            let _: () = msg_send![&*info_ref, endActivity: &*tok];
+                        }
+                    }
+                    drop(tok);
+                    logger::log("Released macOS App Nap render activity");
+                }
+            });
+        }
     }
 
     fn run_on_main_sync<F, R>(app: &AppHandle, f: F) -> Result<R, String>
@@ -309,6 +370,17 @@ pub fn detach_window(app: &AppHandle, win: &WebviewWindow) {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (app, win);
+    }
+}
+
+pub fn set_render_activity_active(active: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        mac::set_render_activity_active(active);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = active;
     }
 }
 

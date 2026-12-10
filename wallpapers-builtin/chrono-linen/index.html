@@ -29,9 +29,26 @@
     .ambient {
       position: fixed;
       inset: 0;
-      background: radial-gradient(circle 42vmax at var(--mx, 50%) var(--my, 45%), var(--glow), transparent 72%);
+      background: radial-gradient(
+        circle 42vmax at var(--mx, 50%) var(--my, 45%),
+        var(--glow) 0%,
+        color-mix(in srgb, var(--glow) 78%, transparent) 18%,
+        color-mix(in srgb, var(--glow) 52%, transparent) 36%,
+        color-mix(in srgb, var(--glow) 28%, transparent) 54%,
+        color-mix(in srgb, var(--glow) 10%, transparent) 72%,
+        transparent 88%
+      );
       pointer-events: none;
       transition: background-position 0.1s linear;
+    }
+    .ambient::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      opacity: 0.032;
+      pointer-events: none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+      background-repeat: repeat;
     }
     .dial-wrap {
       position: relative;

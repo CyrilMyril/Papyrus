@@ -81,7 +81,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-label">Papyrus v1.1.0</div>
+            <div class="setting-label">Papyrus v1.1.1</div>
             <div class="setting-help">Built with Rust, Tauri v2, ${
               IS_MACOS ? 'WKWebView' : 'WebView2'
             }, and Open-Meteo keyless weather.</div>

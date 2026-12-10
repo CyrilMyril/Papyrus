@@ -41,6 +41,109 @@
       sp: 0.45 + Math.random() * 0.45
     }));
 
+    function createRadialSprite(size, sampler) {
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const g = c.getContext('2d');
+      const img = g.createImageData(size, size);
+      const data = img.data;
+      const half = size * 0.5;
+      for (let py = 0; py < size; py++) {
+        const dy = (py + 0.5 - half) / half;
+        for (let px = 0; px < size; px++) {
+          const dx = (px + 0.5 - half) / half;
+          const dist = Math.hypot(dx, dy);
+          const idx = (py * size + px) * 4;
+          if (dist >= 1) {
+            data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+            continue;
+          }
+          const [r, gr, b, a] = sampler(dist);
+          const qa = Math.max(0, Math.min(255, Math.round(a * 255 + (Math.random() - Math.random()) * 1.15)));
+          if (qa === 0) {
+            data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+            continue;
+          }
+          data[idx] = Math.max(0, Math.min(255, Math.round(r + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round(gr + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round(b + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 3] = qa;
+        }
+      }
+      g.putImageData(img, 0, 0);
+      return c;
+    }
+
+    const bgCanvas = document.createElement('canvas');
+    const haloSprite = createRadialSprite(256, (t) => {
+      const f = Math.max(0, 1 - t);
+      const ease = f * f * (3 - 2 * f);
+      const mix = Math.min(1, t * 1.18);
+      return [
+        255 * (1 - mix) + 220 * mix,
+        224 * (1 - mix) + 126 * mix,
+        168 * (1 - mix) + 88 * mix,
+        0.58 * ease * ease
+      ];
+    });
+    const coreSprite = createRadialSprite(128, (t) => {
+      const f = Math.max(0, 1 - t);
+      return [255, 248 - 32 * t, 232 - 80 * t, 0.96 * f * f];
+    });
+
+    function rebuildBackdrop() {
+      const bw = Math.max(320, Math.min(1280, Math.round(w * 0.6)));
+      const bh = Math.max(200, Math.min(800, Math.round(h * 0.6)));
+      if (bgCanvas.width === bw && bgCanvas.height === bh) return;
+      bgCanvas.width = bw;
+      bgCanvas.height = bh;
+      const bctx = bgCanvas.getContext('2d', { alpha: false });
+      const img = bctx.createImageData(bw, bh);
+      const data = img.data;
+      const hx = bw * 0.5;
+      const hy = bh * 0.98;
+      const hazeR = Math.max(bw, bh) * 0.65;
+
+      for (let py = 0; py < bh; py++) {
+        const uy = py / Math.max(1, bh - 1);
+        let br, bg, bb;
+        if (uy < 0.55) {
+          const k = uy / 0.55;
+          br = 18 + 14 * k;
+          bg = 19 + 6 * k;
+          bb = 28 - 4 * k;
+        } else {
+          const k = (uy - 0.55) / 0.45;
+          br = 32 + 22 * k;
+          bg = 25 + 10 * k;
+          bb = 24 + 1 * k;
+        }
+        const dy = py - hy;
+        for (let px = 0; px < bw; px++) {
+          const dist = Math.hypot(px - hx, dy) / hazeR;
+          let r = br, g = bg, b = bb;
+          if (dist < 1) {
+            const f = 1 - dist;
+            const ease = f * f * (3 - 2 * f);
+            const a = (dist < 0.55 ? (0.24 * (1 - dist / 0.55) + 0.09 * (dist / 0.55)) : 0.09 * (1 - (dist - 0.55) / 0.45)) * ease;
+            const hr = 220 * (1 - dist * 0.5) + 140 * (dist * 0.5);
+            const hg = 126 * (1 - dist * 0.5) + 74 * (dist * 0.5);
+            const hb = 88 * (1 - dist * 0.5) + 48 * (dist * 0.5);
+            r = r * (1 - a) + hr * a;
+            g = g * (1 - a) + hg * a;
+            b = b * (1 - a) + hb * a;
+          }
+          const idx = (py * bw + px) * 4;
+          data[idx] = Math.max(0, Math.min(255, Math.round(r + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round(g + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round(b + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 3] = 255;
+        }
+      }
+      bctx.putImageData(img, 0, 0);
+    }
+
     function makeLantern(nx, ny, depth, custom) {
       return {
         x: nx,
@@ -85,6 +188,7 @@
         canvas.height = nextH;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      rebuildBackdrop();
     }
 
     window.addEventListener('resize', resize);
@@ -137,15 +241,12 @@
       const flicker = 0.92 + 0.08 * Math.sin(elapsed * 4.2 + l.swayPhase);
       const glowRadius = lh * (2.6 + cursorBoost * 1.15) * flicker;
 
-      // Soft warm radial aura
-      const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowRadius);
-      halo.addColorStop(0, `rgba(255, 224, 168, ${(0.36 + l.depth * 0.16 + cursorBoost * 0.22).toFixed(3)})`);
-      halo.addColorStop(0.42, `rgba(220, 126, 88, ${(0.14 + l.depth * 0.08 + cursorBoost * 0.1).toFixed(3)})`);
-      halo.addColorStop(1, 'rgba(220, 126, 88, 0)');
-      ctx.fillStyle = halo;
-      ctx.beginPath();
-      ctx.arc(cx, cy, glowRadius, 0, Math.PI * 2);
-      ctx.fill();
+      // Dithered warm radial aura sprite
+      const haloAlpha = Math.min(1, 0.58 + l.depth * 0.25 + cursorBoost * 0.34);
+      ctx.save();
+      ctx.globalAlpha = haloAlpha;
+      ctx.drawImage(haloSprite, cx - glowRadius, cy - glowRadius, glowRadius * 2, glowRadius * 2);
+      ctx.restore();
 
       // Tilted rounded paper lantern shell
       const sway = Math.sin(elapsed * l.swayFreq + l.swayPhase) * 0.07 + windTilt * 0.45;
@@ -178,14 +279,9 @@
       ctx.lineTo(rx * 0.92, ry * 0.22);
       ctx.stroke();
 
-      // Warm candle core near base
-      const core = ctx.createRadialGradient(0, ry * 0.45, 0, 0, ry * 0.45, lw * 0.42);
-      core.addColorStop(0, 'rgba(255, 251, 236, 0.96)');
-      core.addColorStop(1, 'rgba(255, 212, 146, 0)');
-      ctx.fillStyle = core;
-      ctx.beginPath();
-      ctx.arc(0, ry * 0.45, lw * 0.42, 0, Math.PI * 2);
-      ctx.fill();
+      // Warm dithered candle core near base
+      const cr = lw * 0.42;
+      ctx.drawImage(coreSprite, -cr, ry * 0.45 - cr, cr * 2, cr * 2);
 
       // Rim cap
       ctx.fillStyle = 'rgba(42, 27, 20, 0.65)';
@@ -199,26 +295,14 @@
       const motion = reduceMotion ? 0.25 : 1;
       elapsed += dt * motion;
 
-      smooth.x += (pointer.x - smooth.x) * 0.07;
-      smooth.y += (pointer.y - smooth.y) * 0.07;
+      const follow = 1 - Math.exp(-4.5 * dt);
+      smooth.x += (pointer.x - smooth.x) * follow;
+      smooth.y += (pointer.y - smooth.y) * follow;
       const px = smooth.x * w;
       const py = smooth.y * h;
 
-      // Twilight sky gradient
-      const bg = ctx.createLinearGradient(0, 0, 0, h);
-      bg.addColorStop(0, '#12131C');
-      bg.addColorStop(0.55, '#201918');
-      bg.addColorStop(1, '#362319');
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, w, h);
-
-      // Warm horizon haze
-      const haze = ctx.createRadialGradient(w * 0.5, h * 0.98, 10, w * 0.5, h * 0.98, Math.max(w, h) * 0.65);
-      haze.addColorStop(0, 'rgba(220, 126, 88, 0.24)');
-      haze.addColorStop(0.55, 'rgba(140, 74, 48, 0.09)');
-      haze.addColorStop(1, 'rgba(18, 19, 28, 0)');
-      ctx.fillStyle = haze;
-      ctx.fillRect(0, 0, w, h);
+      // Dithered twilight sky + horizon haze backdrop
+      ctx.drawImage(bgCanvas, 0, 0, w, h);
 
       const windNorm = Math.min(1, (weatherState.windKph || 0) / 45);
       const windDrift = (0.004 + windNorm * 0.022);

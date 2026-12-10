@@ -32,6 +32,83 @@
     let smooth = { x: 0.5, y: 0.5 };
     let lastClickAt = 0;
 
+    const bgCanvas = document.createElement('canvas');
+    function createRadialSprite(size, sampler) {
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const g = c.getContext('2d');
+      const img = g.createImageData(size, size);
+      const data = img.data;
+      const half = size * 0.5;
+      for (let py = 0; py < size; py++) {
+        const dy = (py + 0.5 - half) / half;
+        for (let px = 0; px < size; px++) {
+          const dx = (px + 0.5 - half) / half;
+          const dist = Math.hypot(dx, dy);
+          const idx = (py * size + px) * 4;
+          if (dist >= 1) {
+            data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+            continue;
+          }
+          const [r, gr, b, a] = sampler(dist);
+          const qa = Math.max(0, Math.min(255, Math.round(a * 255 + (Math.random() - Math.random()) * 1.15)));
+          if (qa === 0) {
+            data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+            continue;
+          }
+          data[idx] = Math.max(0, Math.min(255, Math.round(r + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round(gr + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round(b + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 3] = qa;
+        }
+      }
+      g.putImageData(img, 0, 0);
+      return c;
+    }
+
+    const sunSprite = createRadialSprite(384, (t) => {
+      const f = Math.max(0, 1 - t);
+      const ease = f * f * (3 - 2 * f);
+      const a = t < 0.5 ? (0.58 * (1 - t * 2) + 0.18 * (t * 2)) : 0.18 * (1 - (t - 0.5) * 2);
+      return [255, 250 - 2 * t, 242 - 8 * t, a * ease];
+    });
+
+    function rebuildBackdrop() {
+      const bw = Math.max(320, Math.min(1280, Math.round(w * 0.6)));
+      const bh = Math.max(200, Math.min(800, Math.round(h * 0.6)));
+      if (bgCanvas.width === bw && bgCanvas.height === bh) return;
+      bgCanvas.width = bw;
+      bgCanvas.height = bh;
+      const bctx = bgCanvas.getContext('2d', { alpha: false });
+      const img = bctx.createImageData(bw, bh);
+      const data = img.data;
+      const denom = Math.max(1, bw + bh - 2);
+      for (let py = 0; py < bh; py++) {
+        for (let px = 0; px < bw; px++) {
+          const u = (px + py) / denom;
+          let r, g, b;
+          if (u < 0.55) {
+            const k = u / 0.55;
+            r = 243 - 7 * k;
+            g = 237 - 10 * k;
+            b = 226 - 15 * k;
+          } else {
+            const k = (u - 0.55) / 0.45;
+            r = 236 - 12 * k;
+            g = 227 - 14 * k;
+            b = 211 - 17 * k;
+          }
+          const idx = (py * bw + px) * 4;
+          data[idx] = Math.max(0, Math.min(255, Math.round(r + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round(g + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round(b + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 3] = 255;
+        }
+      }
+      bctx.putImageData(img, 0, 0);
+    }
+
     // Pre-rendered tileable fine sand grain so per-frame grain draw costs almost zero
     const grainCanvas = document.createElement('canvas');
     grainCanvas.width = 128;
@@ -102,6 +179,7 @@
         canvas.height = nextH;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      rebuildBackdrop();
       if (sizeChanged || !grainPattern) {
         grainPattern = ctx.createPattern(grainCanvas, 'repeat');
       }
@@ -170,8 +248,9 @@
       lastNow = now;
       elapsed += dt * (reduceMotion ? 0.25 : 1);
 
-      smooth.x += (pointer.x - smooth.x) * 0.08;
-      smooth.y += (pointer.y - smooth.y) * 0.08;
+      const follow = 1 - Math.exp(-5.0 * dt);
+      smooth.x += (pointer.x - smooth.x) * follow;
+      smooth.y += (pointer.y - smooth.y) * follow;
 
       for (let i = trail.length - 1; i >= 0; i--) {
         trail[i].life -= dt * 0.17;
@@ -193,23 +272,14 @@
         seed: s.seed
       }));
 
-      // Sunlit parchment sand gradient
-      const bg = ctx.createLinearGradient(0, 0, w, h);
-      bg.addColorStop(0, '#F3EDE2');
-      bg.addColorStop(0.55, '#ECE3D3');
-      bg.addColorStop(1, '#E0D5C2');
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, w, h);
+      // Dithered sunlit parchment sand gradient
+      ctx.drawImage(bgCanvas, 0, 0, w, h);
 
-      // Gentle diagonal window sunlight wash following cursor subtly
+      // Dithered gentle diagonal window sunlight wash following cursor subtly
       const sunX = w * (0.28 + (smooth.x - 0.5) * 0.06);
       const sunY = h * (0.22 + (smooth.y - 0.5) * 0.06);
-      const sun = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, Math.max(w, h) * 0.72);
-      sun.addColorStop(0, 'rgba(255, 252, 246, 0.58)');
-      sun.addColorStop(0.5, 'rgba(255, 248, 236, 0.18)');
-      sun.addColorStop(1, 'rgba(224, 213, 194, 0)');
-      ctx.fillStyle = sun;
-      ctx.fillRect(0, 0, w, h);
+      const sunR = Math.max(w, h) * 0.72;
+      ctx.drawImage(sunSprite, sunX - sunR, sunY - sunR, sunR * 2, sunR * 2);
 
       // Horizontal raked grooves curving around stones and cursor trail
       const grooveCount = h > w ? 52 : 38;

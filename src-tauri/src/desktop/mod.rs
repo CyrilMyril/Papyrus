@@ -235,6 +235,12 @@ impl WallpaperManager {
         }
 
         state.notify_cursor_worker();
+        let any_running = state
+            .active_windows
+            .lock()
+            .map(|m| m.values().any(|e| !e.paused))
+            .unwrap_or(false);
+        platform::set_render_activity_active(any_running);
         let _ = app.emit("papyrus://runtime-status", state.runtime_status());
         Ok(())
     }
@@ -258,6 +264,7 @@ impl WallpaperManager {
             Self::destroy_window_safely(app, &label);
         }
         state.notify_cursor_worker();
+        platform::set_render_activity_active(false);
         platform::refresh_system_desktop();
         let _ = app.emit("papyrus://runtime-status", state.runtime_status());
     }
@@ -603,6 +610,7 @@ impl WallpaperManager {
             .unwrap_or_default();
 
         let mut changed_slots = Vec::new();
+        let mut any_running = false;
         if let Ok(mut active) = state.active_windows.lock() {
             for (slot, entry) in active.iter_mut() {
                 let should_pause =
@@ -611,9 +619,13 @@ impl WallpaperManager {
                     entry.paused = should_pause;
                     changed_slots.push(slot.clone());
                 }
+                if !entry.paused {
+                    any_running = true;
+                }
             }
         }
 
+        platform::set_render_activity_active(any_running);
         for slot in changed_slots {
             Self::push_state_to_slot(app, state, &slot);
         }

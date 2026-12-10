@@ -50,8 +50,103 @@
     let lastClickAt = 0;
     const waves = [];
 
-    let cols = 48, rows = 30;
-    let field = new Float32Array((cols + 1) * (rows + 1));
+    let cols = 96, rows = 60, totalEdges = 0, vEdgeBase = 0;
+    let field = new Float32Array(0);
+    let adjA = new Int32Array(0);
+    let adjB = new Int32Array(0);
+    let edgeX = new Float32Array(0);
+    let edgeY = new Float32Array(0);
+    let visited = new Uint8Array(0);
+    const touched = [];
+    let chainX = new Float32Array(2048);
+    let chainY = new Float32Array(2048);
+
+    // Pre-rendered float64 TPDF-dithered background & glow sprite (prevents CoreGraphics gradient banding)
+    const bgCanvas = document.createElement('canvas');
+    const glowSprite = createRadialSprite(384, (t) => {
+      const f = Math.max(0, 1 - t);
+      const ease = f * f * (3 - 2 * f);
+      const a = t < 0.5
+        ? (0.16 * (1 - t * 2) + 0.055 * (t * 2)) * ease + (1 - ease) * 0.055 * ease
+        : 0.11 * ease * ease;
+      const mix = Math.min(1, t * 1.15);
+      return [
+        220 * (1 - mix) + 184 * mix,
+        126 * (1 - mix) + 93 * mix,
+        88 * (1 - mix) + 59 * mix,
+        a
+      ];
+    });
+
+    function createRadialSprite(size, sampler) {
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const g = c.getContext('2d');
+      const img = g.createImageData(size, size);
+      const data = img.data;
+      const half = size * 0.5;
+      for (let py = 0; py < size; py++) {
+        const dy = (py + 0.5 - half) / half;
+        for (let px = 0; px < size; px++) {
+          const dx = (px + 0.5 - half) / half;
+          const dist = Math.hypot(dx, dy);
+          const idx = (py * size + px) * 4;
+          if (dist >= 1) {
+            data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+            continue;
+          }
+          const [r, gr, b, a] = sampler(dist);
+          const da = a * 255 + (Math.random() - Math.random()) * 1.15;
+          const qa = Math.max(0, Math.min(255, Math.round(da)));
+          if (qa === 0) {
+            data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+            continue;
+          }
+          data[idx] = Math.max(0, Math.min(255, Math.round(r + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round(gr + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round(b + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 3] = qa;
+        }
+      }
+      g.putImageData(img, 0, 0);
+      return c;
+    }
+
+    function rebuildBackdrop() {
+      const bw = Math.max(320, Math.min(1280, Math.round(w * 0.6)));
+      const bh = Math.max(200, Math.min(800, Math.round(h * 0.6)));
+      if (bgCanvas.width === bw && bgCanvas.height === bh) return;
+      bgCanvas.width = bw;
+      bgCanvas.height = bh;
+      const bctx = bgCanvas.getContext('2d', { alpha: false });
+      const img = bctx.createImageData(bw, bh);
+      const data = img.data;
+      const denom = Math.max(1, bw + bh - 2);
+      for (let py = 0; py < bh; py++) {
+        for (let px = 0; px < bw; px++) {
+          const u = (px + py) / denom;
+          let r, g, b;
+          if (u < 0.55) {
+            const k = u / 0.55;
+            r = 20 + 7 * k;
+            g = 18 + 5 * k;
+            b = 16 + 4 * k;
+          } else {
+            const k = (u - 0.55) / 0.45;
+            r = 27 + 7 * k;
+            g = 23 + 5 * k;
+            b = 20 + 3 * k;
+          }
+          const idx = (py * bw + px) * 4;
+          data[idx] = Math.max(0, Math.min(255, Math.round(r + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round(g + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round(b + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 3] = 255;
+        }
+      }
+      bctx.putImageData(img, 0, 0);
+    }
 
     function updateStamp(loc) {
       if (!loc || !Number.isFinite(loc.latitude) || !Number.isFinite(loc.longitude)) {
@@ -68,8 +163,23 @@
       const now = performance.now();
       if (now - lastClickAt < 40) return;
       lastClickAt = now;
-      waves.push({ nx, ny, r: 0.02, amp: 0.72 });
-      if (waves.length > 5) waves.shift();
+      waves.push({ nx, ny, r: 0.0, age: 0.0, amp: 0.56 });
+      if (waves.length > 4) waves.shift();
+    }
+
+    function allocateGrid(nextCols, nextRows) {
+      cols = nextCols;
+      rows = nextRows;
+      field = new Float32Array((cols + 1) * (rows + 1));
+      vEdgeBase = (rows + 1) * cols;
+      totalEdges = vEdgeBase + rows * (cols + 1);
+      adjA = new Int32Array(totalEdges);
+      adjB = new Int32Array(totalEdges);
+      adjA.fill(-1);
+      adjB.fill(-1);
+      edgeX = new Float32Array(totalEdges);
+      edgeY = new Float32Array(totalEdges);
+      visited = new Uint8Array(totalEdges);
     }
 
     function resize() {
@@ -86,13 +196,12 @@
         canvas.height = nextH;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      rebuildBackdrop();
 
-      const nextCols = w >= h ? 52 : 32;
-      const nextRows = w >= h ? 32 : 52;
-      if (nextCols !== cols || nextRows !== rows) {
-        cols = nextCols;
-        rows = nextRows;
-        field = new Float32Array((cols + 1) * (rows + 1));
+      const nextCols = w >= h ? 96 : 60;
+      const nextRows = w >= h ? 60 : 96;
+      if (nextCols !== cols || nextRows !== rows || field.length === 0) {
+        allocateGrid(nextCols, nextRows);
       }
     }
 
@@ -118,36 +227,31 @@
 
     resize();
 
-    function evalElevation(nx, ny, t) {
-      // Multi-octave trigonometric terrain heightfield
+    function evalElevation(nx, ny, t, axScale, ayScale) {
       const ax = nx * 4.4 + Math.sin(t * 0.22 + ny * 3.1) * 0.28;
       const ay = ny * 3.6 + Math.cos(t * 0.18 + nx * 2.9) * 0.28;
       let v = Math.sin(ax + t * 0.14) * Math.cos(ay - t * 0.11) * 0.56
             + Math.sin((nx * 6.8 - ny * 4.9) + t * 0.19) * 0.26
             + Math.cos((nx * 9.5 + ny * 8.2) - t * 0.13) * 0.12;
 
-      // Cursor Gaussian ridge uplift
-      const dx = (nx - smooth.x) * (w >= h ? 1.4 : 1.0);
-      const dy = (ny - smooth.y) * (w >= h ? 1.0 : 1.4);
-      const d2 = dx * dx + dy * dy;
-      v += Math.exp(-d2 / 0.055) * 0.85;
+      const dx = (nx - smooth.x) * axScale;
+      const dy = (ny - smooth.y) * ayScale;
+      v += Math.exp(-(dx * dx + dy * dy) / 0.085) * 0.85;
 
-      // Click relief waves
-      for (const wv of waves) {
-        const wx = nx - wv.nx;
-        const wy = ny - wv.ny;
+      // Broad, smooth click relief swell with no high-frequency spatial aliasing
+      for (let i = 0; i < waves.length; i++) {
+        const wv = waves[i];
+        const wx = (nx - wv.nx) * axScale;
+        const wy = (ny - wv.ny) * ayScale;
         const dist = Math.hypot(wx, wy);
-        v += Math.exp(-Math.pow((dist - wv.r) / 0.075, 2)) * wv.amp * Math.cos((dist - wv.r) * 28);
+        const d = dist - wv.r;
+        if (d > -0.48 && d < 0.48) {
+          const u = d / 0.14;
+          const env = Math.min(1, wv.age / 0.16) * wv.amp;
+          v += Math.exp(-u * u) * (1 - 0.32 * u * u) * env;
+        }
       }
-
       return v;
-    }
-
-    // Marching squares linear interpolation helper
-    function interp(x1, y1, v1, x2, y2, v2, iso) {
-      const denom = v2 - v1;
-      const t = Math.abs(denom) < 1e-5 ? 0.5 : Math.max(0, Math.min(1, (iso - v1) / denom));
-      return [x1 + (x2 - x1) * t, y1 + (y2 - y1) * t];
     }
 
     const EDGE_TABLE = [
@@ -156,18 +260,101 @@
       [[2, 1]],
       [[3, 1]],
       [[0, 1]],
-      [[3, 0], [1, 2]],
+      [], // resolved via asymptotic decider
       [[0, 2]],
       [[3, 0]],
       [[0, 3]],
       [[0, 2]],
-      [[0, 1], [2, 3]],
+      [], // resolved via asymptotic decider
       [[0, 1]],
       [[1, 3]],
       [[1, 2]],
       [[2, 3]],
       []
     ];
+
+    function addSegment(idA, idB, ax, ay, bx, by) {
+      if (idA === idB) return;
+      if (adjA[idA] === -1) {
+        adjA[idA] = idB;
+        edgeX[idA] = ax;
+        edgeY[idA] = ay;
+        touched.push(idA);
+      } else if (adjB[idA] === -1) {
+        adjB[idA] = idB;
+      }
+
+      if (adjA[idB] === -1) {
+        adjA[idB] = idA;
+        edgeX[idB] = bx;
+        edgeY[idB] = by;
+        touched.push(idB);
+      } else if (adjB[idB] === -1) {
+        adjB[idB] = idA;
+      }
+    }
+
+    function ensureChainCapacity(n) {
+      if (n <= chainX.length) return;
+      const next = Math.max(n, chainX.length * 2);
+      const nx = new Float32Array(next);
+      const ny = new Float32Array(next);
+      nx.set(chainX);
+      ny.set(chainY);
+      chainX = nx;
+      chainY = ny;
+    }
+
+    function strokeSmoothChain(len, closed) {
+      if (len < 2) return;
+      if (closed && len >= 3) {
+        const sx = (chainX[len - 1] + chainX[0]) * 0.5;
+        const sy = (chainY[len - 1] + chainY[0]) * 0.5;
+        ctx.moveTo(sx, sy);
+        for (let i = 0; i < len; i++) {
+          const next = i + 1 < len ? i + 1 : 0;
+          const mx = (chainX[i] + chainX[next]) * 0.5;
+          const my = (chainY[i] + chainY[next]) * 0.5;
+          ctx.quadraticCurveTo(chainX[i], chainY[i], mx, my);
+        }
+        ctx.closePath();
+        return;
+      }
+      ctx.moveTo(chainX[0], chainY[0]);
+      if (len === 2) {
+        ctx.lineTo(chainX[1], chainY[1]);
+        return;
+      }
+      for (let i = 1; i < len - 1; i++) {
+        const mx = (chainX[i] + chainX[i + 1]) * 0.5;
+        const my = (chainY[i] + chainY[i + 1]) * 0.5;
+        ctx.quadraticCurveTo(chainX[i], chainY[i], mx, my);
+      }
+      ctx.lineTo(chainX[len - 1], chainY[len - 1]);
+    }
+
+    function traceAndEmit(start, closed) {
+      let len = 0;
+      let prev = -1;
+      let cur = start;
+      while (cur !== -1) {
+        if (visited[cur]) break;
+        visited[cur] = 1;
+        ensureChainCapacity(len + 1);
+        chainX[len] = edgeX[cur];
+        chainY[len] = edgeY[cur];
+        len++;
+
+        const nA = adjA[cur];
+        const nB = adjB[cur];
+        let next = -1;
+        if (nA !== -1 && nA !== prev && !visited[nA]) next = nA;
+        else if (nB !== -1 && nB !== prev && !visited[nB]) next = nB;
+        prev = cur;
+        cur = next;
+      }
+      strokeSmoothChain(len, closed);
+    }
 
     let elapsed = 0;
     let lastNow = performance.now();
@@ -177,34 +364,27 @@
       lastNow = now;
       elapsed += dt * (reduceMotion ? 0.2 : 1);
 
-      smooth.x += (pointer.x - smooth.x) * 0.075;
-      smooth.y += (pointer.y - smooth.y) * 0.075;
+      const follow = 1 - Math.exp(-5.0 * dt);
+      smooth.x += (pointer.x - smooth.x) * follow;
+      smooth.y += (pointer.y - smooth.y) * follow;
 
       for (let i = waves.length - 1; i >= 0; i--) {
-        waves[i].r += dt * 0.24;
-        waves[i].amp *= Math.pow(0.45, dt);
-        if (waves[i].amp < 0.03) waves.splice(i, 1);
+        waves[i].age += dt;
+        waves[i].r += dt * 0.28;
+        waves[i].amp *= Math.pow(0.42, dt);
+        if (waves[i].amp < 0.025) waves.splice(i, 1);
       }
 
-      // Warm sumi-parchment charcoal ground
-      const bg = ctx.createLinearGradient(0, 0, w, h);
-      bg.addColorStop(0, '#141210');
-      bg.addColorStop(0.55, '#1B1714');
-      bg.addColorStop(1, '#221C17');
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, w, h);
+      // Warm dithered sumi-parchment charcoal ground
+      ctx.drawImage(bgCanvas, 0, 0, w, h);
 
-      // Cursor warm copper glow
+      // Cursor warm dithered copper glow
       const gx = smooth.x * w;
       const gy = smooth.y * h;
-      const glow = ctx.createRadialGradient(gx, gy, 0, gx, gy, Math.max(w, h) * 0.38);
-      glow.addColorStop(0, 'rgba(220, 126, 88, 0.16)');
-      glow.addColorStop(0.5, 'rgba(184, 93, 59, 0.05)');
-      glow.addColorStop(1, 'rgba(20, 18, 16, 0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(0, 0, w, h);
+      const glowR = Math.max(w, h) * 0.40;
+      ctx.drawImage(glowSprite, gx - glowR, gy - glowR, glowR * 2, glowR * 2);
 
-      // Hairline survey grid & registration ticks
+      // Hairline survey grid
       ctx.strokeStyle = 'rgba(242, 236, 228, 0.045)';
       ctx.lineWidth = 1;
       const gridStep = Math.max(120, Math.round(Math.min(w, h) / 5));
@@ -219,13 +399,15 @@
       }
       ctx.stroke();
 
-      // Sample scalar heightfield
+      // Sample scalar heightfield with aspect-corrected radial distances
+      const axScale = w >= h ? w / h : 1;
+      const ayScale = w >= h ? 1 : h / w;
       const stride = cols + 1;
       for (let r = 0; r <= rows; r++) {
         const ny = r / rows;
         const rowOff = r * stride;
         for (let c = 0; c <= cols; c++) {
-          field[rowOff + c] = evalElevation(c / cols, ny, elapsed);
+          field[rowOff + c] = evalElevation(c / cols, ny, elapsed, axScale, ayScale);
         }
       }
 
@@ -233,14 +415,22 @@
       const cellH = h / rows;
       const levels = [-0.72, -0.52, -0.32, -0.12, 0.08, 0.28, 0.48, 0.68, 0.88, 1.08];
 
-      levels.forEach((iso, idx) => {
-        const isMajor = idx % 3 === 1;
-        ctx.beginPath();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      for (let idx = 0; idx < levels.length; idx++) {
+        const iso = levels[idx];
+        touched.length = 0;
+
         for (let r = 0; r < rows; r++) {
           const y0 = r * cellH;
           const y1 = y0 + cellH;
           const rowOff = r * stride;
           const nextRowOff = rowOff + stride;
+          const hTopBase = r * cols;
+          const hBotBase = (r + 1) * cols;
+          const vRowBase = vEdgeBase + r * stride;
+
           for (let c = 0; c < cols; c++) {
             const vTL = field[rowOff + c];
             const vTR = field[rowOff + c + 1];
@@ -251,28 +441,78 @@
                        | (vTR > iso ? 4 : 0)
                        | (vBR > iso ? 2 : 0)
                        | (vBL > iso ? 1 : 0);
-            const segs = EDGE_TABLE[mask];
-            if (!segs.length) continue;
+            if (mask === 0 || mask === 15) continue;
+
+            let segs = EDGE_TABLE[mask];
+            if (mask === 5) {
+              const vc = (vTL + vTR + vBR + vBL) * 0.25;
+              segs = vc > iso ? [[0, 3], [1, 2]] : [[0, 1], [2, 3]];
+            } else if (mask === 10) {
+              const vc = (vTL + vTR + vBR + vBL) * 0.25;
+              segs = vc > iso ? [[0, 1], [2, 3]] : [[0, 3], [1, 2]];
+            }
 
             const x0 = c * cellW;
             const x1 = x0 + cellW;
 
-            const edgePt = (e) => {
-              if (e === 0) return interp(x0, y0, vTL, x1, y0, vTR, iso);
-              if (e === 1) return interp(x1, y0, vTR, x1, y1, vBR, iso);
-              if (e === 2) return interp(x0, y1, vBL, x1, y1, vBR, iso);
-              return interp(x0, y0, vTL, x0, y1, vBL, iso);
+            const interpX = (e) => {
+              if (e === 0) {
+                const den = vTR - vTL;
+                const t = Math.abs(den) < 1e-5 ? 0.5 : Math.max(0.001, Math.min(0.999, (iso - vTL) / den));
+                return x0 + cellW * t;
+              }
+              if (e === 2) {
+                const den = vBR - vBL;
+                const t = Math.abs(den) < 1e-5 ? 0.5 : Math.max(0.001, Math.min(0.999, (iso - vBL) / den));
+                return x0 + cellW * t;
+              }
+              return e === 1 ? x1 : x0;
+            };
+            const interpY = (e) => {
+              if (e === 1) {
+                const den = vBR - vTR;
+                const t = Math.abs(den) < 1e-5 ? 0.5 : Math.max(0.001, Math.min(0.999, (iso - vTR) / den));
+                return y0 + cellH * t;
+              }
+              if (e === 3) {
+                const den = vBL - vTL;
+                const t = Math.abs(den) < 1e-5 ? 0.5 : Math.max(0.001, Math.min(0.999, (iso - vTL) / den));
+                return y0 + cellH * t;
+              }
+              return e === 2 ? y1 : y0;
+            };
+            const edgeId = (e) => {
+              if (e === 0) return hTopBase + c;
+              if (e === 2) return hBotBase + c;
+              if (e === 3) return vRowBase + c;
+              return vRowBase + c + 1;
             };
 
-            for (const pair of segs) {
-              const pA = edgePt(pair[0]);
-              const pB = edgePt(pair[1]);
-              ctx.moveTo(pA[0], pA[1]);
-              ctx.lineTo(pB[0], pB[1]);
+            for (let s = 0; s < segs.length; s++) {
+              const e0 = segs[s][0];
+              const e1 = segs[s][1];
+              addSegment(edgeId(e0), edgeId(e1), interpX(e0), interpY(e0), interpX(e1), interpY(e1));
             }
           }
         }
-        if (isMajor) {
+
+        if (touched.length === 0) continue;
+
+        ctx.beginPath();
+        for (let i = 0; i < touched.length; i++) {
+          const id = touched[i];
+          if (!visited[id] && adjA[id] !== -1 && adjB[id] === -1) {
+            traceAndEmit(id, false);
+          }
+        }
+        for (let i = 0; i < touched.length; i++) {
+          const id = touched[i];
+          if (!visited[id] && adjA[id] !== -1) {
+            traceAndEmit(id, true);
+          }
+        }
+
+        if (idx % 3 === 1) {
           ctx.lineWidth = 1.6;
           ctx.strokeStyle = 'rgba(220, 126, 88, 0.62)';
         } else {
@@ -280,7 +520,14 @@
           ctx.strokeStyle = 'rgba(236, 228, 214, 0.16)';
         }
         ctx.stroke();
-      });
+
+        for (let i = 0; i < touched.length; i++) {
+          const id = touched[i];
+          adjA[id] = -1;
+          adjB[id] = -1;
+          visited[id] = 0;
+        }
+      }
 
       // Subtle corner registration marks
       const m = 22;

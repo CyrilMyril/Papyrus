@@ -33,6 +33,77 @@
     let lastClickAt = 0;
     const pulses = [];
 
+    const bgCanvas = document.createElement('canvas');
+    function createRadialSprite(size, sampler) {
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const g = c.getContext('2d');
+      const img = g.createImageData(size, size);
+      const data = img.data;
+      const half = size * 0.5;
+      for (let py = 0; py < size; py++) {
+        const dy = (py + 0.5 - half) / half;
+        for (let px = 0; px < size; px++) {
+          const dx = (px + 0.5 - half) / half;
+          const dist = Math.hypot(dx, dy);
+          const idx = (py * size + px) * 4;
+          if (dist >= 1) {
+            data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+            continue;
+          }
+          const [r, gr, b, a] = sampler(dist);
+          const qa = Math.max(0, Math.min(255, Math.round(a * 255 + (Math.random() - Math.random()) * 1.15)));
+          if (qa === 0) {
+            data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+            continue;
+          }
+          data[idx] = Math.max(0, Math.min(255, Math.round(r + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round(gr + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round(b + (Math.random() - Math.random()) * 1.1)));
+          data[idx + 3] = qa;
+        }
+      }
+      g.putImageData(img, 0, 0);
+      return c;
+    }
+
+    const sunSprite = createRadialSprite(320, (t) => {
+      const f = Math.max(0, 1 - t);
+      const ease = f * f * (3 - 2 * f);
+      if (t < 0.32) {
+        const k = t / 0.32;
+        return [255 - 35 * k, 250 - 124 * k, 240 - 152 * k, 0.92 * (1 - k) + 0.22 * k];
+      }
+      return [220, 126, 88, 0.22 * Math.pow(Math.max(0, 1 - (t - 0.32) / 0.68), 1.6) * ease];
+    });
+
+    function rebuildBackdrop() {
+      const bw = Math.max(320, Math.min(960, Math.round(w * 0.5)));
+      const bh = Math.max(120, Math.min(360, Math.round(h * 0.45)));
+      if (bgCanvas.width === bw && bgCanvas.height === bh) return;
+      bgCanvas.width = bw;
+      bgCanvas.height = bh;
+      const bctx = bgCanvas.getContext('2d', { alpha: false });
+      const img = bctx.createImageData(bw, bh);
+      const data = img.data;
+      for (let py = 0; py < bh; py++) {
+        const u = py / Math.max(1, bh - 1);
+        const r = 246 - 9 * u;
+        const g = 240 - 13 * u;
+        const b = 229 - 18 * u;
+        const rowOff = py * bw * 4;
+        for (let px = 0; px < bw; px++) {
+          const idx = rowOff + px * 4;
+          data[idx] = Math.max(0, Math.min(255, Math.round(r + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round(g + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round(b + (Math.random() - Math.random()) * 1.15)));
+          data[idx + 3] = 255;
+        }
+      }
+      bctx.putImageData(img, 0, 0);
+    }
+
     // Pre-rendered fine washi paper fiber texture
     const paperCanvas = document.createElement('canvas');
     paperCanvas.width = 128;
@@ -87,6 +158,7 @@
         canvas.height = nextH;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      rebuildBackdrop();
       if (sizeChanged || !paperPattern) {
         paperPattern = ctx.createPattern(paperCanvas, 'repeat');
       }
@@ -120,8 +192,9 @@
       lastNow = now;
       elapsed += dt * (reduceMotion ? 0.2 : 1);
 
-      smooth.x += (pointer.x - smooth.x) * 0.065;
-      smooth.y += (pointer.y - smooth.y) * 0.065;
+      const follow = 1 - Math.exp(-4.0 * dt);
+      smooth.x += (pointer.x - smooth.x) * follow;
+      smooth.y += (pointer.y - smooth.y) * follow;
       const px = smooth.x - 0.5;
       const py = smooth.y - 0.5;
 
@@ -130,22 +203,16 @@
         if (pulses[i].age > 3.2) pulses.splice(i, 1);
       }
 
-      // Warm cream parchment sky ground
-      const sky = ctx.createLinearGradient(0, 0, 0, h * 0.45);
-      sky.addColorStop(0, '#F6F0E5');
-      sky.addColorStop(1, '#EDE3D3');
-      ctx.fillStyle = sky;
+      // Dithered warm cream parchment sky ground
+      ctx.fillStyle = '#EDE3D3';
       ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(bgCanvas, 0, 0, w, h * 0.45);
 
-      // Soft sun disc subtly reacting to cursor parallax
+      // Dithered soft sun disc subtly reacting to cursor parallax
       const sunX = w * 0.72 - px * 24;
       const sunY = h * 0.14 - py * 14;
-      const sun = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, Math.min(w, h) * 0.24);
-      sun.addColorStop(0, 'rgba(255, 250, 240, 0.92)');
-      sun.addColorStop(0.32, 'rgba(220, 126, 88, 0.22)');
-      sun.addColorStop(1, 'rgba(220, 126, 88, 0)');
-      ctx.fillStyle = sun;
-      ctx.fillRect(0, 0, w, h);
+      const sunR = Math.min(w, h) * 0.24;
+      ctx.drawImage(sunSprite, sunX - sunR, sunY - sunR, sunR * 2, sunR * 2);
 
       const ampScale = Math.min(w, h) * 0.032;
       const steps = 64;

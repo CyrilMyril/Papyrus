@@ -76,26 +76,43 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
   var nextSeqId = 1;
   var activeHandleMap = new Map();
   var lastFrameAt = 0;
+  var lastNativeRafAt = 0;
+  var nativeDelta = 16.67;
   var hasPaintedInitial = false;
   var allowOnePausedFrame = false;
 
   function pumpRaf(ts) {
     rafPumpScheduled = false;
+    if (lastNativeRafAt > 0) {
+      var rawDt = ts - lastNativeRafAt;
+      if (rawDt > 0 && rawDt < 40) {
+        var clampedDt = rawDt < 4 ? 4 : (rawDt > 34 ? 34 : rawDt);
+        nativeDelta = nativeDelta * 0.8 + clampedDt * 0.2;
+      }
+    }
+    lastNativeRafAt = ts;
+
     var forcedPausedFrame = state.performance.paused && allowOnePausedFrame;
     if (state.performance.paused && hasPaintedInitial && !forcedPausedFrame) return;
 
     var fps = state.performance.targetFps || 0;
     if (fps > 0 && hasPaintedInitial && !forcedPausedFrame) {
       var minDelta = 1000 / fps;
-      if (lastFrameAt > 0 && (ts - lastFrameAt) < (minDelta - 1.5)) {
-        if (pendingRafQueue.length > 0 && !rafPumpScheduled) {
-          rafPumpScheduled = true;
-          nativeRAF(pumpRaf);
+      if (minDelta > nativeDelta * 1.18) {
+        if (lastFrameAt > 0 && (ts - lastFrameAt) < (minDelta - nativeDelta * 0.45)) {
+          if (pendingRafQueue.length > 0 && !rafPumpScheduled) {
+            rafPumpScheduled = true;
+            nativeRAF(pumpRaf);
+          }
+          return;
         }
-        return;
+        lastFrameAt = (lastFrameAt > 0 && (ts - lastFrameAt) < minDelta * 2) ? (lastFrameAt + minDelta) : ts;
+      } else {
+        lastFrameAt = ts;
       }
+    } else {
+      lastFrameAt = ts;
     }
-    lastFrameAt = ts;
     hasPaintedInitial = true;
     allowOnePausedFrame = false;
 
@@ -219,6 +236,17 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
     } catch (_) {}
   }
 
+  var pendingMouseMove = null;
+  var mouseMoveRafScheduled = false;
+
+  function flushMouseMove() {
+    mouseMoveRafScheduled = false;
+    if (!pendingMouseMove) return;
+    var next = pendingMouseMove;
+    pendingMouseMove = null;
+    dispatchSyntheticMouse(next.x, next.y, next.buttons);
+  }
+
   function applyCursor(c) {
     if (!c) return;
     var buttons = c.buttons || 0;
@@ -244,7 +272,16 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
       down: down,
       justPressed: justPressed
     };
-    dispatchSyntheticMouse(state.cursor.x, state.cursor.y, buttons);
+    if (buttons !== prevButtons) {
+      pendingMouseMove = null;
+      dispatchSyntheticMouse(state.cursor.x, state.cursor.y, buttons);
+    } else {
+      pendingMouseMove = { x: state.cursor.x, y: state.cursor.y, buttons: buttons };
+      if (!mouseMoveRafScheduled) {
+        mouseMoveRafScheduled = true;
+        nativeRAF(flushMouseMove);
+      }
+    }
     prevButtons = buttons;
     emit('cursor', state.cursor);
   }
@@ -274,6 +311,7 @@ pub const PAPYRUS_BRIDGE_JS: &str = r#"(function(){
         } else {
           allowOnePausedFrame = false;
           lastFrameAt = 0;
+          lastNativeRafAt = 0;
           state.time = makeTimeSnapshot(new Date());
           emit('time', state.time);
           startTimeTicker();

@@ -386,6 +386,8 @@ pub fn spawn_cursor_worker(app: AppHandle, state: Arc<AppState>) {
         .name("papyrus-cursor".into())
         .spawn(move || {
             let mut last_sent: HashMap<String, (i32, i32, i32, i32, u32)> = HashMap::new();
+            #[cfg(target_os = "macos")]
+            let mut last_eval_at: HashMap<String, Instant> = HashMap::new();
 
             loop {
                 if state.quitting.load(std::sync::atomic::Ordering::Relaxed) {
@@ -424,6 +426,8 @@ pub fn spawn_cursor_worker(app: AppHandle, state: Arc<AppState>) {
 
                 if !global_tracking || active_targets.is_empty() {
                     last_sent.clear();
+                    #[cfg(target_os = "macos")]
+                    last_eval_at.clear();
                     park_cursor_worker(&state, Duration::from_secs(2));
                     continue;
                 }
@@ -468,9 +472,24 @@ pub fn spawn_cursor_worker(app: AppHandle, state: Arc<AppState>) {
                                 mapped.height,
                                 mapped.buttons,
                             );
+                            let prev_buttons = last_sent.get(label).map(|prev| prev.4);
                             if last_sent.get(label) == Some(&key) {
                                 continue;
                             }
+                            #[cfg(target_os = "macos")]
+                            {
+                                let buttons_changed = prev_buttons != Some(mapped.buttons);
+                                if !buttons_changed {
+                                    if let Some(prev_at) = last_eval_at.get(label) {
+                                        if prev_at.elapsed() < Duration::from_millis(32) {
+                                            continue;
+                                        }
+                                    }
+                                }
+                                last_eval_at.insert(label.clone(), Instant::now());
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            let _ = prev_buttons;
                             last_sent.insert(label.clone(), key);
 
                             let js = format!(
