@@ -14,9 +14,9 @@ fn latest_mtime(paths: &[&Path]) -> Option<SystemTime> {
 fn find_vcvars64() -> Option<PathBuf> {
     let candidates = [
         r"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
-        r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat",
-        r"C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat",
         r"C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat",
+        r"C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat",
+        r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat",
         r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
     ];
     for p in candidates {
@@ -87,7 +87,7 @@ fn build_taskbar_tap_dll() {
     let implib_path = out_dir.join("papyrus_tap.lib");
 
     let cl_available = env::var_os("VCToolsInstallDir").is_some();
-    let status = if cl_available {
+    let output = if cl_available {
         Command::new("cl")
             .args([
                 "/nologo",
@@ -114,10 +114,12 @@ fn build_taskbar_tap_dll() {
                 "advapi32.lib",
                 "shell32.lib",
             ])
-            .status()
+            .output()
     } else if let Some(vcvars) = find_vcvars64() {
-        let cmdline = format!(
-            "call \"{}\" >nul && cl /nologo /std:c++20 /EHsc /O2 /MT /LD /W3 /DUNICODE /D_UNICODE \"{}\" /Fo\"{}\" /link /DEF:\"{}\" /OUT:\"{}\" /IMPLIB:\"{}\" windowsapp.lib ole32.lib oleaut32.lib user32.lib advapi32.lib shell32.lib",
+        // Write a temporary .cmd script to avoid Windows CreateProcess backslash-quote escaping in cmd /c strings.
+        let bat_path = out_dir.join("build_tap.cmd");
+        let bat_body = format!(
+            "@echo off\r\ncall \"{}\" >nul || exit /b 1\r\ncl /nologo /std:c++20 /EHsc /O2 /MT /LD /W3 /DUNICODE /D_UNICODE \"{}\" /Fo\"{}\" /link /DEF:\"{}\" /OUT:\"{}\" /IMPLIB:\"{}\" windowsapp.lib ole32.lib oleaut32.lib user32.lib advapi32.lib shell32.lib || exit /b 1\r\n",
             vcvars.display(),
             cpp.display(),
             obj_path.display(),
@@ -125,14 +127,24 @@ fn build_taskbar_tap_dll() {
             out_dll.display(),
             implib_path.display()
         );
-        Command::new("cmd").args(["/c", &cmdline]).status()
+        fs::write(&bat_path, bat_body).expect("Failed writing build_tap.cmd");
+        Command::new("cmd").args(["/c", &bat_path.to_string_lossy()]).output()
     } else {
         panic!("Cannot locate MSVC vcvars64.bat or cl.exe to compile papyrus_taskbar_tap.dll");
     };
 
-    match status {
-        Ok(s) if s.success() => {}
-        Ok(s) => panic!("papyrus_taskbar_tap.dll compilation failed with exit code {:?}", s.code()),
+    match output {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            panic!(
+                "papyrus_taskbar_tap.dll compilation failed (exit {:?})\n--- stdout ---\n{}\n--- stderr ---\n{}",
+                out.status.code(),
+                stdout,
+                stderr
+            );
+        }
         Err(e) => panic!("Failed launching MSVC compiler for papyrus_taskbar_tap.dll: {e}"),
     }
 }
