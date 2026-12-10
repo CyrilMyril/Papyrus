@@ -725,9 +725,10 @@ impl WallpaperManager {
                 };
                 if let Ok(hwnd) = win.hwnd() {
                     let raw_hwnd = hwnd.0 as isize;
-                    let actual_parent = win32_embed::get_window_parent(raw_hwnd);
                     let actual_rect = win32_embed::get_window_client_screen_rect(raw_hwnd);
-                    if actual_parent != Some(host.parent_hwnd) || actual_rect != Some(entry.rect) {
+                    if !win32_embed::is_window_properly_embedded(raw_hwnd, host)
+                        || actual_rect != Some(entry.rect)
+                    {
                         return true;
                     }
                 }
@@ -766,12 +767,14 @@ impl WallpaperManager {
                 };
                 if let Ok(hwnd) = win.hwnd() {
                     let raw_hwnd = hwnd.0 as isize;
-                    let actual_parent = win32_embed::get_window_parent(raw_hwnd);
+                    let embedded_ok = win32_embed::is_window_properly_embedded(raw_hwnd, host);
                     let actual_rect = win32_embed::get_window_client_screen_rect(raw_hwnd);
-                    if actual_parent != Some(host.parent_hwnd) || actual_rect != Some(entry.rect) {
+                    if !embedded_ok || actual_rect != Some(entry.rect) {
+                        let actual_parent = win32_embed::get_window_parent(raw_hwnd);
                         logger::log(&format!(
-                            "Repairing window geometry drift for '{}' expected rect={:?} parent=0x{:X}, actual rect={:?} parent={:?}",
+                            "Repairing window embedding/geometry drift for '{}' embedded_ok={} expected rect={:?} parent=0x{:X}, actual rect={:?} parent={:?}",
                             entry.window_label,
+                            embedded_ok,
                             entry.rect,
                             host.parent_hwnd,
                             actual_rect,

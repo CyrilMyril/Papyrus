@@ -38,15 +38,15 @@ mod win {
         MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowExW, FindWindowW, GetClientRect, GetParent, GetWindowLongPtrW,
-        GetWindowRect, PostMessageW, SendMessageTimeoutW, SetLayeredWindowAttributes, SetParent,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE,
-        HWND_TOP, LWA_ALPHA, SMTO_NORMAL, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE,
-        SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_MOVE, WM_SIZE, WS_BORDER, WS_CAPTION,
-        WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DLGFRAME, WS_EX_APPWINDOW,
-        WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-        WS_EX_NOREDIRECTIONBITMAP, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE,
+        EnumWindows, FindWindowExW, FindWindowW, GetClientRect, GetParent, GetWindow,
+        GetWindowLongPtrW, GetWindowRect, IsWindowVisible, PostMessageW, SendMessageTimeoutW,
+        SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE, GW_CHILD, GW_HWNDNEXT, HWND_TOP, LWA_ALPHA,
+        SMTO_NORMAL, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_GETDESKWALLPAPER,
+        SPI_SETDESKWALLPAPER, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+        SW_SHOWNOACTIVATE, WM_MOVE, WM_SIZE, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+        WS_CLIPSIBLINGS, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE,
         WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
     };
 
@@ -214,7 +214,7 @@ mod win {
         }
     }
 
-    unsafe fn probe_host_without_spawn(progman: HWND) -> Option<DesktopHost> {
+    unsafe fn probe_existing_workerw_host(progman: HWND) -> Option<DesktopHost> {
         let defview_cls = w_str("SHELLDLL_DefView");
         let workerw_cls = w_str("WorkerW");
 
@@ -228,18 +228,13 @@ mod win {
                 .ok()
                 .filter(|h| !h.0.is_null());
 
-        let ex_style = GetWindowLongPtrW(progman, GWL_EXSTYLE) as u32;
-        let has_no_redirection = (ex_style & WS_EX_NOREDIRECTIONBITMAP.0) != 0;
-
-        if let Some(def_view) = progman_defview {
-            if progman_workerw.is_some() || has_no_redirection {
-                return Some(DesktopHost {
-                    kind: DesktopHostKind::RaisedDesktop,
-                    parent_hwnd: progman.0 as isize,
-                    insert_after_hwnd: def_view.0 as isize,
-                    progman_hwnd: progman.0 as isize,
-                });
-            }
+        if let (Some(def_view), Some(_workerw)) = (progman_defview, progman_workerw) {
+            return Some(DesktopHost {
+                kind: DesktopHostKind::RaisedDesktop,
+                parent_hwnd: progman.0 as isize,
+                insert_after_hwnd: def_view.0 as isize,
+                progman_hwnd: progman.0 as isize,
+            });
         }
 
         let mut state = EnumDefViewState {
@@ -280,7 +275,7 @@ mod win {
             }
 
             // First check without sending 0x052C so we avoid unnecessary Explorer spawns
-            if let Some(host) = probe_host_without_spawn(progman) {
+            if let Some(host) = probe_existing_workerw_host(progman) {
                 return Some(host);
             }
 
@@ -294,6 +289,12 @@ mod win {
                 1000,
                 Some(&mut res),
             );
+            logger::log("Sent 0x052C (0x0D, 1) to Progman to initialize desktop WorkerW");
+
+            if let Some(host) = probe_existing_workerw_host(progman) {
+                return Some(host);
+            }
+
             let _ = SendMessageTimeoutW(
                 progman,
                 0x052C,
@@ -303,8 +304,9 @@ mod win {
                 1000,
                 Some(&mut res),
             );
+            logger::log("Sent 0x052C (0, 0) to Progman to initialize desktop WorkerW");
 
-            if let Some(host) = probe_host_without_spawn(progman) {
+            if let Some(host) = probe_existing_workerw_host(progman) {
                 return Some(host);
             }
 
@@ -325,6 +327,48 @@ mod win {
                 insert_after_hwnd: def_view.0 as isize,
                 progman_hwnd: progman.0 as isize,
             })
+        }
+    }
+
+    pub fn is_window_properly_embedded(raw_hwnd: isize, host: DesktopHost) -> bool {
+        let hwnd = HWND(raw_hwnd as *mut c_void);
+        let expected_parent = HWND(host.parent_hwnd as *mut c_void);
+        unsafe {
+            let Ok(actual_parent) = GetParent(hwnd) else {
+                return false;
+            };
+            if actual_parent != expected_parent {
+                return false;
+            }
+            match host.kind {
+                DesktopHostKind::RaisedDesktop => {
+                    let workerw_cls = w_str("WorkerW");
+                    let progman_workerw = FindWindowExW(
+                        expected_parent,
+                        HWND::default(),
+                        PCWSTR(workerw_cls.as_ptr()),
+                        PCWSTR::null(),
+                    )
+                    .ok()
+                    .filter(|h| !h.0.is_null())
+                    .map(|h| h.0 as isize);
+
+                    let mut children = Vec::new();
+                    let mut child = GetWindow(expected_parent, GW_CHILD).unwrap_or_default();
+                    while !child.0.is_null() {
+                        children.push(child.0 as isize);
+                        child = GetWindow(child, GW_HWNDNEXT).unwrap_or_default();
+                    }
+
+                    super::is_raised_desktop_z_order_valid(
+                        &children,
+                        raw_hwnd,
+                        host.insert_after_hwnd,
+                        progman_workerw,
+                    )
+                }
+                DesktopHostKind::LegacyWorkerW => IsWindowVisible(expected_parent).as_bool(),
+            }
         }
     }
 
@@ -432,6 +476,7 @@ mod win {
                 return attach_window(raw_hwnd, rect, host);
             }
             position_inside_parent(hwnd, parent, insert_after, rect)?;
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             sync_webview_layout(hwnd);
             Ok(())
         }
@@ -545,6 +590,39 @@ pub fn get_window_client_screen_rect(raw_hwnd: isize) -> Option<(i32, i32, i32, 
     {
         let _ = raw_hwnd;
         None
+    }
+}
+
+pub fn is_raised_desktop_z_order_valid(
+    children_top_to_bottom: &[isize],
+    target_hwnd: isize,
+    defview_hwnd: isize,
+    workerw_hwnd: Option<isize>,
+) -> bool {
+    let Some(ww) = workerw_hwnd else {
+        return false;
+    };
+    let Some(def_idx) = children_top_to_bottom.iter().position(|&h| h == defview_hwnd) else {
+        return false;
+    };
+    let Some(target_idx) = children_top_to_bottom.iter().position(|&h| h == target_hwnd) else {
+        return false;
+    };
+    let Some(ww_idx) = children_top_to_bottom.iter().position(|&h| h == ww) else {
+        return false;
+    };
+    def_idx < target_idx && target_idx < ww_idx
+}
+
+pub fn is_window_properly_embedded(raw_hwnd: isize, host: DesktopHost) -> bool {
+    #[cfg(windows)]
+    {
+        win::is_window_properly_embedded(raw_hwnd, host)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (raw_hwnd, host);
+        true
     }
 }
 
@@ -692,5 +770,57 @@ mod tests {
     #[test]
     fn desktop_host_detection_does_not_panic() {
         let _host = detect_desktop_host();
+    }
+
+    #[test]
+    fn raised_desktop_z_order_validation_requires_workerw_behind_target_and_defview_in_front() {
+        let defview = 0x10142;
+        let papyrus1 = 0xB069A;
+        let papyrus2 = 0xB069B;
+        let workerw = 0x4045C;
+
+        // Valid single-window and multi-monitor orderings: [SHELLDLL_DefView, Papyrus..., WorkerW]
+        assert!(is_raised_desktop_z_order_valid(
+            &[defview, papyrus1, workerw],
+            papyrus1,
+            defview,
+            Some(workerw)
+        ));
+        assert!(is_raised_desktop_z_order_valid(
+            &[defview, papyrus1, papyrus2, workerw],
+            papyrus1,
+            defview,
+            Some(workerw)
+        ));
+        assert!(is_raised_desktop_z_order_valid(
+            &[defview, papyrus1, papyrus2, workerw],
+            papyrus2,
+            defview,
+            Some(workerw)
+        ));
+
+        // Fresh Windows 11 26H2 boot before 0x052C: WorkerW does not exist
+        assert!(!is_raised_desktop_z_order_valid(
+            &[defview, papyrus1],
+            papyrus1,
+            defview,
+            None
+        ));
+
+        // WorkerW spawned above Papyrus (occluding the wallpaper)
+        assert!(!is_raised_desktop_z_order_valid(
+            &[defview, workerw, papyrus1],
+            papyrus1,
+            defview,
+            Some(workerw)
+        ));
+
+        // Papyrus placed above SHELLDLL_DefView (covering desktop icons)
+        assert!(!is_raised_desktop_z_order_valid(
+            &[papyrus1, defview, workerw],
+            papyrus1,
+            defview,
+            Some(workerw)
+        ));
     }
 }
