@@ -2,6 +2,11 @@
 
 All notable changes to Papyrus will be documented in this file.
 
+## [1.1.2] - 2026-12-13
+
+### Fixed
+- **GitHub Release Windows Assets**: Updated `.github/workflows/release.yml` to use recursive globs (`release-assets/**/*.exe`, `release-assets/**/*.msi`, `release-assets/**/*.dmg`) and verify all three installer formats exist before publishing, fixing an issue where `nsis/` and `msi/` subdirectories were skipped and only the macOS `.dmg` was attached to GitHub Releases.
+
 ## [1.1.1] - 2026-12-10
 
 ### Fixed
