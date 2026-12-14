@@ -2,6 +2,11 @@
 
 All notable changes to Papyrus will be documented in this file.
 
+## [1.1.3] - 2026-12-13
+
+### Fixed
+- **Split-View Auto-Pause Detection (Windows & macOS)**: Added exact sweep-line multi-window union coverage (`clipped_union_coverage`) in `power_guard.rs` so two or more tiled/split-view windows covering a monitor full-screen or across the desktop work area properly pause wallpapers under both *Pause on fullscreen* (including macOS native Split View with divider gap & notch inset and edge-to-edge Windows snaps) and *Pause on maximized*. Also added a `WS_EX_LAYERED` `alpha == 0` filter on Windows so invisible overlay windows are ignored.
+
 ## [1.1.2] - 2026-12-13
 
 ### Fixed

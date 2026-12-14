@@ -51,7 +51,7 @@ export function renderPerformanceView(
         <div class="setting-row">
           <div>
             <div class="setting-label">Pause when a fullscreen app or game is active</div>
-            <div class="setting-help">Frees GPU &amp; CPU automatically while gaming or watching fullscreen video.</div>
+            <div class="setting-help">Frees GPU &amp; CPU automatically while gaming, watching fullscreen video, or using fullscreen Split View.</div>
           </div>
           <input type="checkbox" class="switch" id="perf-fullscreen" ${
             settings.pauseOnFullscreen ? 'checked' : ''
@@ -61,7 +61,7 @@ export function renderPerformanceView(
         <div class="setting-row">
           <div>
             <div class="setting-label">Pause when a window is maximized</div>
-            <div class="setting-help">Halts rendering whenever an ordinary app covers the screen.</div>
+            <div class="setting-help">Halts rendering whenever maximized or split-view windows cover the screen.</div>
           </div>
           <input type="checkbox" class="switch" id="perf-maximized" ${
             settings.pauseOnMaximized ? 'checked' : ''

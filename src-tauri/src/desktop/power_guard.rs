@@ -63,6 +63,92 @@ pub fn window_covers_monitor(win_rc: (i32, i32, i32, i32), m: &MonitorInfo) -> (
     (covers_full, overlaps_mostly)
 }
 
+/// Computes the exact union area (in square pixels/points) and combined bounding box
+/// `(min_l, min_t, max_r, max_b)` of `(left, top, right, bottom)` window rectangles clipped
+/// to monitor `m`. Ignores tiny clipped slivers (< 40px wide or tall) so cross-monitor
+/// overhang or helper overlays cannot spoof edge coverage.
+pub fn clipped_union_coverage(
+    rects: &[(i32, i32, i32, i32)],
+    m: &MonitorInfo,
+) -> (i64, Option<(i32, i32, i32, i32)>) {
+    let mx1 = m.x;
+    let my1 = m.y;
+    let mx2 = m.x + m.width;
+    let my2 = m.y + m.height;
+
+    let mut clipped: Vec<(i32, i32, i32, i32)> = Vec::new();
+    let mut min_l = i32::MAX;
+    let mut min_t = i32::MAX;
+    let mut max_r = i32::MIN;
+    let mut max_b = i32::MIN;
+
+    for &(l, t, r, b) in rects {
+        let x1 = l.max(mx1);
+        let y1 = t.max(my1);
+        let x2 = r.min(mx2);
+        let y2 = b.min(my2);
+        if x2 - x1 < 40 || y2 - y1 < 40 {
+            continue;
+        }
+        min_l = min_l.min(x1);
+        min_t = min_t.min(y1);
+        max_r = max_r.max(x2);
+        max_b = max_b.max(y2);
+        clipped.push((x1, y1, x2, y2));
+    }
+
+    if clipped.is_empty() {
+        return (0, None);
+    }
+
+    let mut xs: Vec<i32> = Vec::with_capacity(clipped.len() * 2);
+    for &(x1, _, x2, _) in &clipped {
+        xs.push(x1);
+        xs.push(x2);
+    }
+    xs.sort_unstable();
+    xs.dedup();
+
+    let mut union_area: i64 = 0;
+    let mut ys: Vec<(i32, i32)> = Vec::with_capacity(clipped.len());
+
+    for seg in xs.windows(2) {
+        let sx1 = seg[0];
+        let sx2 = seg[1];
+        let dx = (sx2 - sx1) as i64;
+        if dx <= 0 {
+            continue;
+        }
+
+        ys.clear();
+        for &(x1, y1, x2, y2) in &clipped {
+            if x1 <= sx1 && x2 >= sx2 {
+                ys.push((y1, y2));
+            }
+        }
+        if ys.is_empty() {
+            continue;
+        }
+        ys.sort_unstable();
+
+        let mut covered_y: i64 = 0;
+        let (mut cur_s, mut cur_e) = ys[0];
+        for &(s, e) in &ys[1..] {
+            if s <= cur_e {
+                cur_e = cur_e.max(e);
+            } else {
+                covered_y += (cur_e - cur_s) as i64;
+                cur_s = s;
+                cur_e = e;
+            }
+        }
+        covered_y += (cur_e - cur_s) as i64;
+        union_area += dx * covered_y;
+    }
+
+    (union_area, Some((min_l, min_t, max_r, max_b)))
+}
+
 /// Evaluates all visible top-level windows against the current monitor list.
 /// Returns `(covered_monitors, global_cover_reason, cover_reason_label)`.
 pub fn evaluate_monitor_coverage(
@@ -75,21 +161,43 @@ pub fn evaluate_monitor_coverage(
     let mut covered_monitors = HashSet::new();
     let mut any_fullscreen = false;
     let mut any_maximized = false;
+    let rects: Vec<(i32, i32, i32, i32)> = windows.iter().map(|(rc, _)| *rc).collect();
 
-    for (rect, is_zoomed) in windows {
-        for m in monitors {
+    for m in monitors {
+        let mut single_full = false;
+        let mut single_max = false;
+        for (rect, is_zoomed) in windows {
             let (covers_full, overlaps_mostly) = window_covers_monitor(*rect, m);
-            let trig_full = pause_on_fullscreen && covers_full;
-            let trig_max = pause_on_maximized && *is_zoomed && overlaps_mostly;
-
-            if trig_full || trig_max {
-                if trig_full {
-                    any_fullscreen = true;
-                } else {
-                    any_maximized = true;
-                }
-                covered_monitors.insert(m.id.clone());
+            if covers_full {
+                single_full = true;
             }
+            if *is_zoomed && overlaps_mostly {
+                single_max = true;
+            }
+        }
+
+        let (union_area, bounds) = clipped_union_coverage(&rects, m);
+        let mon_area = (m.width.max(1) as i64) * (m.height.max(1) as i64);
+        let union_pct = (union_area * 100) / mon_area;
+        let combined_full = bounds.is_some_and(|(ul, ut, ur, ub)| {
+            ul <= m.x + 4
+                && ut <= m.y + 4
+                && ur >= m.x + m.width - 4
+                && ub >= m.y + m.height - 4
+                && union_pct >= 90
+        });
+        let combined_max = union_pct >= 85;
+
+        let trig_full = pause_on_fullscreen && (single_full || combined_full);
+        let trig_max = pause_on_maximized && (single_max || combined_max);
+
+        if trig_full || trig_max {
+            if trig_full {
+                any_fullscreen = true;
+            } else {
+                any_maximized = true;
+            }
+            covered_monitors.insert(m.id.clone());
         }
     }
 
@@ -154,21 +262,46 @@ pub fn evaluate_macos_monitor_coverage(
     let mut covered_monitors = HashSet::new();
     let mut any_fullscreen = false;
     let mut any_maximized = false;
+    let rects: Vec<(i32, i32, i32, i32)> = windows
+        .iter()
+        .map(|&(x, y, w, h)| (x, y, x + w.max(0), y + h.max(0)))
+        .collect();
 
-    for win_rect in windows {
-        for m in monitors {
+    for m in monitors {
+        let mut single_full = false;
+        let mut single_max = false;
+        for win_rect in windows {
             let (covers_full, overlaps_mostly) = classify_macos_window_coverage(*win_rect, m);
-            let trig_full = pause_on_fullscreen && covers_full;
-            let trig_max = pause_on_maximized && overlaps_mostly;
-
-            if trig_full || trig_max {
-                if trig_full {
-                    any_fullscreen = true;
-                } else {
-                    any_maximized = true;
-                }
-                covered_monitors.insert(m.id.clone());
+            if covers_full {
+                single_full = true;
             }
+            if overlaps_mostly {
+                single_max = true;
+            }
+        }
+
+        let (union_area, bounds) = clipped_union_coverage(&rects, m);
+        let mon_area = (m.width.max(1) as i64) * (m.height.max(1) as i64);
+        let union_pct = (union_area * 100) / mon_area;
+        let combined_full = bounds.is_some_and(|(ul, ut, ur, ub)| {
+            ul <= m.x + 4
+                && ur >= m.x + m.width - 4
+                && ut <= m.y + 44
+                && ub >= m.y + m.height - 4
+                && union_pct >= 90
+        });
+        let combined_max = union_pct >= 80;
+
+        let trig_full = pause_on_fullscreen && (single_full || combined_full);
+        let trig_max = pause_on_maximized && (single_max || combined_max);
+
+        if trig_full || trig_max {
+            if trig_full {
+                any_fullscreen = true;
+            } else {
+                any_maximized = true;
+            }
+            covered_monitors.insert(m.id.clone());
         }
     }
 
@@ -201,9 +334,10 @@ fn collect_top_level_windows(skip_own_pid: bool) -> Vec<((i32, i32, i32, i32), b
         DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowExW, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, GWL_EXSTYLE,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        EnumWindows, FindWindowExW, GetClassNameW, GetLayeredWindowAttributes, GetWindowLongPtrW,
+        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, GWL_EXSTYLE,
+        LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
 
     struct EnumWindowsCoverageState {
@@ -283,6 +417,16 @@ fn collect_top_level_windows(skip_own_pid: bool) -> Vec<((i32, i32, i32, i32), b
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         if (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0)) != 0 {
             return true.into();
+        }
+        if (ex_style & WS_EX_LAYERED.0) != 0 {
+            let mut alpha = 255u8;
+            let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+            if GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+                && (flags.0 & LWA_ALPHA.0) != 0
+                && alpha == 0
+            {
+                return true.into();
+            }
         }
 
         let mut cloaked = 0u32;
@@ -1119,5 +1263,138 @@ mod tests {
         );
         assert_eq!(covered_both.len(), 2);
         assert_eq!(reason_both.as_deref(), Some("Fullscreen app active"));
+    }
+
+    #[test]
+    fn windows_split_view_full_screen_triggers_fullscreen_pause() {
+        let mons = test_monitors();
+        // Two non-zoomed side-by-side windows covering 0..2560 x 0..1440 with a 12px center gap
+        let windows = vec![((0, 0, 1274, 1440), false), ((1286, 0, 2560, 1440), false)];
+        let (covered, global, reason) =
+            evaluate_monitor_coverage(&windows, &mons, true, false, true);
+
+        assert_eq!(covered.len(), 1);
+        assert!(covered.contains("display2"));
+        assert_eq!(global, None);
+        assert_eq!(reason.as_deref(), Some("Fullscreen app active"));
+    }
+
+    #[test]
+    fn windows_split_view_above_taskbar_triggers_maximized_pause() {
+        let mons = test_monitors();
+        // Two snapped non-zoomed windows above 48px taskbar
+        let windows = vec![((0, 0, 1280, 1392), false), ((1280, 0, 2560, 1392), false)];
+
+        let (covered_off, global_off, reason_off) =
+            evaluate_monitor_coverage(&windows, &mons, true, false, true);
+        assert!(covered_off.is_empty());
+        assert_eq!(global_off, None);
+        assert_eq!(reason_off, None);
+
+        let (covered_on, global_on, reason_on) =
+            evaluate_monitor_coverage(&windows, &mons, true, true, true);
+        assert_eq!(covered_on.len(), 1);
+        assert!(covered_on.contains("display2"));
+        assert_eq!(global_on, None);
+        assert_eq!(reason_on.as_deref(), Some("Maximized window active"));
+    }
+
+    #[test]
+    fn windows_portrait_vertical_split_and_three_pane_snap() {
+        let mons = test_monitors();
+        // Top + bottom split covering full portrait secondary monitor display1
+        let portrait_split = vec![
+            ((2560, -233, 3640, 727), false),
+            ((2560, 727, 3640, 1687), false),
+        ];
+        let (covered_p, global_p, reason_p) =
+            evaluate_monitor_coverage(&portrait_split, &mons, true, false, true);
+        assert_eq!(covered_p.len(), 1);
+        assert!(covered_p.contains("display1"));
+        assert_eq!(global_p, None);
+        assert_eq!(reason_p.as_deref(), Some("Fullscreen app active"));
+
+        // Three-pane snap above taskbar on primary monitor display2
+        let three_pane = vec![
+            ((0, 0, 1280, 1392), false),
+            ((1280, 0, 2560, 696), false),
+            ((1280, 696, 2560, 1392), false),
+        ];
+        let (covered_3, global_3, reason_3) =
+            evaluate_monitor_coverage(&three_pane, &mons, true, true, true);
+        assert_eq!(covered_3.len(), 1);
+        assert!(covered_3.contains("display2"));
+        assert_eq!(global_3, None);
+        assert_eq!(reason_3.as_deref(), Some("Maximized window active"));
+    }
+
+    #[test]
+    fn overlapping_half_windows_and_opposite_corner_windows_do_not_false_trigger() {
+        let mons = test_monitors();
+        // Two stacked windows sharing the left half (50% union area)
+        let stacked_half = vec![((0, 0, 1280, 1440), false), ((0, 0, 1280, 1440), false)];
+        let (covered_half, _, reason_half) =
+            evaluate_monitor_coverage(&stacked_half, &mons, true, true, true);
+        assert!(covered_half.is_empty());
+        assert_eq!(reason_half, None);
+
+        // Two small corner windows touching all 4 outer edges (< 10% union area)
+        let corners_win = vec![((0, 0, 300, 200), false), ((2260, 1240, 2560, 1440), false)];
+        let (covered_c_win, _, reason_c_win) =
+            evaluate_monitor_coverage(&corners_win, &mons, true, true, true);
+        assert!(covered_c_win.is_empty());
+        assert_eq!(reason_c_win, None);
+
+        let mac_mon = vec![sample_macos_monitor()];
+        // Stacked left-half windows on macOS
+        let (covered_mac_half, _, reason_mac_half) =
+            evaluate_macos_monitor_coverage(&[(0, 38, 756, 944), (0, 38, 756, 944)], &mac_mon, true, true, true);
+        assert!(covered_mac_half.is_empty());
+        assert_eq!(reason_mac_half, None);
+
+        // Opposite corner windows touching outer edges on macOS
+        let (covered_c_mac, _, reason_c_mac) = evaluate_macos_monitor_coverage(
+            &[(0, 38, 220, 180), (1292, 802, 220, 180)],
+            &mac_mon,
+            true,
+            true,
+            true,
+        );
+        assert!(covered_c_mac.is_empty());
+        assert_eq!(reason_c_mac, None);
+    }
+
+    #[test]
+    fn macos_native_split_view_triggers_fullscreen_pause() {
+        let mons = vec![sample_macos_monitor()];
+        // Notched MacBook 1512x982 with 38px top notch and 12px Split View divider
+        let split_windows = vec![(0, 38, 750, 944), (762, 38, 750, 944)];
+        let (covered, global, reason) =
+            evaluate_macos_monitor_coverage(&split_windows, &mons, true, false, true);
+
+        assert_eq!(covered.len(), 1);
+        assert!(covered.contains("display_1"));
+        assert_eq!(global, None);
+        assert_eq!(reason.as_deref(), Some("Fullscreen app active"));
+    }
+
+    #[test]
+    fn macos_tiled_split_view_above_dock_triggers_maximized_pause() {
+        let mons = vec![sample_macos_monitor()];
+        // Two desktop-tiled windows below menu bar and above ~70px Dock
+        let tiled = vec![(0, 25, 752, 887), (760, 25, 752, 887)];
+
+        let (covered_off, global_off, reason_off) =
+            evaluate_macos_monitor_coverage(&tiled, &mons, true, false, true);
+        assert!(covered_off.is_empty());
+        assert_eq!(global_off, None);
+        assert_eq!(reason_off, None);
+
+        let (covered_on, global_on, reason_on) =
+            evaluate_macos_monitor_coverage(&tiled, &mons, true, true, true);
+        assert_eq!(covered_on.len(), 1);
+        assert!(covered_on.contains("display_1"));
+        assert_eq!(global_on, None);
+        assert_eq!(reason_on.as_deref(), Some("Maximized window active"));
     }
 }
